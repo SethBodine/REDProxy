@@ -4,6 +4,7 @@ import { resolveSource } from './reddit-url.js';
 import { config, refreshWindow, backoffSeconds } from './config.js';
 
 const LOCK_SECONDS = 90;
+const SELF_RE = /(<atom:link href=")[^"]*(" rel="self")/;   // first match only: the channel's own self link
 const MAX_INGEST_BODY = 1_000_000;
 const SEC_HEADERS = { 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY', 'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'; base-uri 'none'" };
 let tokenCache = { token: '', expires: 0, failedUntil: 0, credentials: '' };
@@ -61,7 +62,10 @@ function feedResponse(request, env, row, cacheState) {
     const since = Date.parse(request.headers.get('If-Modified-Since') || '');
     notModified = Number.isFinite(since) && Math.floor(since / 1000) >= effectiveModified(row);
   }
-  const body = notModified ? null : String(row.body).replaceAll(SELF_PLACEHOLDER, xml(selfHref(request, env)));
+  // Rewrite the self link of whatever is stored (new placeholder form OR a URL baked in by an older version),
+  // using a function replacement so characters like $& in a URL are never interpreted.
+  const href = xml(selfHref(request, env));
+  const body = notModified ? null : String(row.body).replace(SELF_RE, (_m, open, close) => open + href + close);
   return new Response(body, { status: notModified ? 304 : 200, headers });
 }
 async function etagOf(body) { return `"${(await sha256(body)).slice(0, 32)}"`; }

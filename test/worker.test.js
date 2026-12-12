@@ -388,3 +388,25 @@ test('FEED_BASE_URL overrides the origin in the self link', async () => {
   assert.match(xml, /rel="self"/);
   assert.match(xml, /<atom:link href="https:\/\/red\.example\.org\/r\/killtony"/);
 });
+
+test('feeds cached by an older version (self link already baked in) are corrected at serve time', async () => {
+  const t = setup();
+  const s = '/feed?s=' + encodeURIComponent('https://reddit.com/r/x');
+  await t.get(s);
+  const legacy = t.db.raw.prepare("SELECT body FROM feed_cache WHERE body != ''").get().body
+    .replace(/(<atom:link href=")[^"]*(" rel="self")/, '$1https://old.example/feed?s=OLD$2');
+  assert.match(legacy, /old\.example/);
+  t.db.raw.prepare('UPDATE feed_cache SET body = ?').run(legacy);
+  const res = await t.get(s + '&limit=25');   // fresh cache hit, served from the stale-format body
+  const xml = await res.text();
+  assert.equal(res.headers.get('x-feed-cache'), 'HIT');
+  assert.doesNotMatch(xml, /old\.example/);
+  assert.match(xml, /<atom:link href="https:\/\/rss\.example\/feed\?s=https%3A%2F%2Freddit\.com%2Fr%2Fx&amp;limit=25" rel="self"/);
+});
+
+test('URLs containing $ patterns are inserted literally in the self link', async () => {
+  const t = setup();
+  const xml = await (await t.get('/feed?s=' + encodeURIComponent('https://reddit.com/r/x') + "&limit=5&refresh=$&")).text();
+  assert.match(xml, /rel="self"/);
+  assert.doesNotMatch(xml, /<atom:link href="[^"]*\$`/);
+});
