@@ -215,6 +215,8 @@ https://rss.example.com/feed?s=...&refresh=120&limit=50             (optional)
 
 Supported: subreddits (`/r/x`, multis like `/r/a+b`, `/new|hot|top|rising|controversial|best`), subreddit comments, single threads, users (`/u/x`, `/user/x/comments`), and `/search?q=`. `old.`, `np.`, `new.` and `m.` hosts and `.rss`/`.json` suffixes are normalised, so every spelling of the same feed shares **one** cache row and one Reddit call. The older `/r/{sub}/.rss` style paths still work. Anything else returns a `404` (or `400` for a bad `s=`) whose body lists the accepted forms.
 
+The feed's `atom:link rel="self"` echoes the exact URL you requested (so feed validators see a match), with any `key=` token removed. The cached body stores only a placeholder, so one cache row serves every spelling of a feed and tokens are never written to D1. If you use `FEED_BASE_URL`, its origin replaces the request's.
+
 `limit` is 1–100 (default 25; keep it modest on the Workers free plan, which allows very little CPU per request). `t=hour|day|week|month|year|all` applies to top/controversial. `refresh=<minutes>` overrides the freshness window, clamped between `REFRESH_FLOOR_SECONDS` and the cache retention.
 
 ## Cache and upstream protection

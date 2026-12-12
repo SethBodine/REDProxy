@@ -359,3 +359,32 @@ test('root path /?s=<url> works like /feed?s=<url>; bare / explains usage', asyn
   assert.equal(bare.status, 400);
   assert.match(await bare.text(), /Accepted forms/);
 });
+
+test('atom:link rel=self echoes the exact requested URL (validator-friendly), never the token, and is not cached', async () => {
+  const t = setup({ env: { FEED_TOKEN: TOKEN } });
+  const selfOf = (xml) => xml.match(/<atom:link href="([^"]*)" rel="self"/)[1];
+  // two different spellings of the same feed, same cache row, each gets its own URL back
+  const a = '/feed?s=https%3A//www.reddit.com/r/Killtony/';
+  const b = '/r/killtony';
+  const xa = await (await t.get(a)).text();
+  assert.equal(selfOf(xa), 'https://rss.example' + a);
+  const xb = await (await t.get(b)).text();
+  assert.equal(selfOf(xb), 'https://rss.example' + b);
+  assert.equal(t.listingCalls().length, 1, 'still one upstream call');
+  const stored = t.db.raw.prepare("SELECT body FROM feed_cache WHERE body != ''").get().body;
+  assert.doesNotMatch(stored, /rss\.example/, 'cached body holds a placeholder, not a request URL');
+  // token users: key= removed from the self link and from the body entirely
+  const xk = await (await t.get(a + '&key=' + TOKEN, { ip: '192.0.2.50' })).text();
+  assert.equal(selfOf(xk), 'https://rss.example' + a);
+  assert.doesNotMatch(xk, new RegExp(TOKEN));
+  // & in the query is escaped for XML
+  const xq = await (await t.get('/feed?s=' + encodeURIComponent('https://reddit.com/r/Killtony') + '&limit=5')).text();
+  assert.match(selfOf(xq), /&amp;limit=5$/);
+});
+
+test('FEED_BASE_URL overrides the origin in the self link', async () => {
+  const t = setup({ env: { FEED_BASE_URL: 'https://red.example.org' } });
+  const xml = await (await t.get('/r/killtony')).text();
+  assert.match(xml, /rel="self"/);
+  assert.match(xml, /<atom:link href="https:\/\/red\.example\.org\/r\/killtony"/);
+});

@@ -1,5 +1,5 @@
 import { ipAllowed, parseAllowlist } from './ip-allowlist.js';
-import { routeFeed, toRss, snapshotsToRss } from './feed.js';
+import { routeFeed, toRss, snapshotsToRss, xml, SELF_PLACEHOLDER } from './feed.js';
 import { resolveSource } from './reddit-url.js';
 import { config, refreshWindow, backoffSeconds } from './config.js';
 
@@ -52,7 +52,7 @@ function feedHeaders(row, cacheState) {
   }
   return h;
 }
-function feedResponse(request, row, cacheState) {
+function feedResponse(request, env, row, cacheState) {
   const headers = feedHeaders(row, cacheState);
   const inm = request.headers.get('If-None-Match');
   let notModified = false;
@@ -61,7 +61,8 @@ function feedResponse(request, row, cacheState) {
     const since = Date.parse(request.headers.get('If-Modified-Since') || '');
     notModified = Number.isFinite(since) && Math.floor(since / 1000) >= effectiveModified(row);
   }
-  return new Response(notModified ? null : row.body, { status: notModified ? 304 : 200, headers });
+  const body = notModified ? null : String(row.body).replaceAll(SELF_PLACEHOLDER, xml(selfHref(request, env)));
+  return new Response(body, { status: notModified ? 304 : 200, headers });
 }
 async function etagOf(body) { return `"${(await sha256(body)).slice(0, 32)}"`; }
 /** Constant-time string comparison (no early exit on first differing byte). */
@@ -80,10 +81,20 @@ function bearerOk(request, secret) {
   const m = (request.headers.get('Authorization') || '').match(/^Bearer (.+)$/);
   return Boolean(m && safeEqual(m[1], secret));
 }
-function baseOf(request, env) {
-  try { return new URL(env.FEED_BASE_URL || request.url).origin; } catch { return new URL(request.url).origin; }
+/**
+ * The URL a reader actually requested, byte-for-byte, minus any `key=` token. Used for atom:link rel="self"
+ * so feed validators see a match, and so access tokens are never echoed into feed bodies.
+ */
+function selfHref(request, env) {
+  const raw = request.url;
+  const q = raw.indexOf('?');
+  let head = q === -1 ? raw : raw.slice(0, q);
+  const params = q === -1 ? [] : raw.slice(q + 1).split('&').filter((p) => p && !/^key=/i.test(p));
+  if (env.FEED_BASE_URL) {
+    try { const base = new URL(env.FEED_BASE_URL); head = `${base.origin}${new URL(raw).pathname}`; } catch { /* keep request origin */ }
+  }
+  return params.length ? `${head}?${params.join('&')}` : head;
 }
-const selfUrlFor = (feed, base) => `${base}/feed?s=${encodeURIComponent(feed.webUrl)}`;
 
 // ---------- Reddit API (mode "api") ----------
 async function redditToken(env, cfg) {
@@ -171,23 +182,23 @@ async function serveFeed(feed, request, env, ctx, cfg, window) {
   try { row = await read(); } catch { return response('Cache unavailable', 503); }
   const age = row?.body ? ts - Number(row.updated_at) : Infinity;
 
-  if (age < window) return feedResponse(request, row, 'HIT');
+  if (age < window) return feedResponse(request, env, row, 'HIT');
 
   if (cfg.mode === 'snapshot') {   // no outbound Reddit calls: only serve what /ingest captured
-    if (age < cfg.maxAge) return feedResponse(request, row, 'STALE');
+    if (age < cfg.maxAge) return feedResponse(request, env, row, 'STALE');
     return response('No snapshot captured yet for this feed', 404, { 'Retry-After': '900' });
   }
 
-  const selfUrl = selfUrlFor(feed, baseOf(request, env));
+  const selfUrl = SELF_PLACEHOLDER;
   if (age < cfg.maxAge) {          // stale-while-revalidate within retention
     ctx.waitUntil(refresh(db, feed, env, cfg, selfUrl, window).catch(() => {}));
-    return feedResponse(request, row, 'STALE');
+    return feedResponse(request, env, row, 'STALE');
   }
   if (row && Number(row.next_attempt_at) > ts) return response('Upstream feed unavailable (backing off)', 502, { 'Retry-After': String(Number(row.next_attempt_at) - ts) });
   try {
     await refresh(db, feed, env, cfg, selfUrl, window);
     row = await read();
-    if (row?.body && ts - Number(row.updated_at) < cfg.maxAge) return feedResponse(request, row, 'MISS');
+    if (row?.body && ts - Number(row.updated_at) < cfg.maxAge) return feedResponse(request, env, row, 'MISS');
     return response('Feed is being refreshed, retry shortly', 503, { 'Retry-After': '30' });
   } catch {
     return response('Upstream feed unavailable', 502, { 'Retry-After': '300' });
@@ -211,7 +222,7 @@ async function handleIngest(request, env, cfg) {
   const fetchedAt = Math.min(ts, Math.max(ts - 86400, Number.parseInt(p.fetched_at, 10) || ts));
   const headers = pickHeaders(Object.entries(p.headers && typeof p.headers === 'object' ? p.headers : {}));
   const db = env.FEEDS_DB;
-  const selfUrl = selfUrlFor(feed, baseOf(request, env));
+  const selfUrl = SELF_PLACEHOLDER;
   await touch(db, feed, ts);
 
   if (status === 304) {   // upstream confirmed "unchanged": just extend freshness

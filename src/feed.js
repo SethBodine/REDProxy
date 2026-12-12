@@ -9,6 +9,9 @@ function clean(value) {
 }
 const cdata = (html) => `<![CDATA[${html.replace(/\]\]>/g, ']]]]><![CDATA[>')}]]>`;
 
+/** Cached bodies carry this instead of a URL; the Worker swaps in the exact URL each reader requested. */
+export const SELF_PLACEHOLDER = 'https://self.invalid/__feed_self__';
+
 const MAX_ITEM_TEXT = 20000;        // chars of post/comment text per item
 const MAX_FEED_BYTES = 900 * 1024;  // stay well under D1's 2 MB row limit
 
