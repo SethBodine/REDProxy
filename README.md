@@ -19,40 +19,77 @@ Use Cloudflare's Git integration rather than a GitHub Actions deploy job. This a
 
 ### Cloudflare Workers Builds settings
 
-In **Workers & Pages → your Worker → Settings → Builds**:
+In **Workers & Pages → your Worker → Settings → Build**:
 
 - Connect this GitHub repository using the Cloudflare Workers & Pages GitHub App.
 - Production branch: `main`.
 - Root directory: repository root.
 - Build command: `npm install && npm test && npm audit --audit-level=high`.
 - Deploy command: `npx wrangler deploy`.
+- **Variables & Secrets inside the Build section: leave empty.** Nothing in this project is needed at build time. (Cloudflare's docs call this field "Build variables and secrets".)
 - Disable automatic production deployment from other branches.
 - For this personal private feed service, disable Preview deployments or use a separate preview Worker with no Reddit secrets, no D1 production binding, and no production allowlist.
 
 The Worker name in Cloudflare must match `name` in `wrangler.toml`. The D1 database ID is an account resource identifier, not a credential; replace the placeholder with your own ID before connecting/building. Keep the database ID in your fork's Wrangler config if you prefer, but it is not an API key.
 
+## Where each setting goes (at a glance)
+
+Cloudflare has two sections with almost the same name. The rule that does not depend on exact wording is **position**:
+
+- The section at the **top of the Settings page, "Runtime variables and secrets"**, is what your running Worker can read. **Everything in this README goes there.**
+- The **"Variables & Secrets" that sits inside the Build section** is build-only. Cloudflare's docs say build values are accessible only to the build and "will not be accessible at runtime". **Leave it empty.**
+
+(Older Cloudflare docs and dashboards call the runtime section just "Variables & Secrets", so if your labels differ from these, go by position: inside Build means build-only.)
+
+| Where | Dashboard path | What goes there | For this project |
+|---|---|---|---|
+| **Build settings** | Worker → Settings → **Build** | Branch, build command, deploy command | Set once, as in "Cloudflare Workers Builds settings" above |
+| **Build-only variables & secrets** | Worker → Settings → **Build → Variables & Secrets** (inside the Build section) | Values visible **only while the build runs**, never to the deployed Worker | **Leave empty** |
+| **Runtime variables and secrets** | Worker → Settings → **Runtime variables and secrets** (own section at the top of the page) | Values your Worker code reads on each request | **Everything below goes here, as type Secret** |
+| **Preview settings** | Worker → Settings → **Preview settings** (if shown) | Variables, secrets and bindings used only by preview builds of non-production branches | **Leave unset**; this project disables preview deployments (see build settings) |
+| `wrangler.toml` (in the repo) | the file | Worker name, D1 database ID, cron schedule, `keep_vars` | Nothing personal; never add IPs, usernames or credentials |
+
+Symptoms of putting values in the wrong place: every request returns `403 Forbidden` (the allowlist reads as empty) and feeds return `502` (no Reddit credentials). Move the values to the top **Runtime variables and secrets** section; if they are already there but ignored, re-save them and redeploy.
+
+Runtime values, all type **Secret** (see step 5 for what each one is):
+
+| Name | Required |
+|---|---|
+| `ALLOWED_IPS` | yes (unless you use `FEED_TOKEN`) |
+| `REDDIT_CLIENT_ID`, `REDDIT_CLIENT_SECRET` | yes while using the Reddit API |
+| `REDDIT_USER_AGENT` | recommended |
+| `ADMIN_TOKEN` | only if you want the cache-clearing endpoint |
+| `INGEST_TOKEN` | only for the home fetcher (post-API mode) |
+| `FEED_TOKEN` | only for cloud readers that cannot be IP-allowlisted |
+
+Runtime **Text** variables: **none required.** Every other setting has a default (listed below).
+
 ## Cloudflare configuration (not GitHub)
 
-Configure these under **Worker → Settings → Variables and Secrets**. Do not add user-specific values to this public repository.
+Configure these under **Worker → Settings → Runtime variables and secrets** (the top section, not the one inside Build; see the table above). Do not add user-specific values to this public repository.
 
-### Plaintext runtime variables
+### Settings: make anything personal a Secret, leave the rest unset
 
-- `ALLOWED_IPS` — comma-separated IP addresses or CIDRs, e.g. `203.0.113.10,2001:db8:1234::/48`. Empty or invalid configuration denies requests. Required unless you use `FEED_TOKEN` (below). The documentation addresses are examples and will not allow real traffic.
-- `REDDIT_USER_AGENT` — descriptive application User-Agent following Reddit's developer guidance.
-- `FEED_BASE_URL` — optional canonical public HTTPS origin for RSS self-links.
-- `UPSTREAM_MODE` — `api` (default: the Worker calls the Reddit API) or `snapshot` (the Worker makes **no** Reddit calls and only serves captures pushed to `/ingest`; see "When the API goes away").
-- `REFRESH_MIN_SECONDS` — default freshness window, default `3600` (60 min).
-- `REFRESH_FLOOR_SECONDS` — lowest value a `?refresh=` override can use, default `900` (15 min).
+**You do not need to put any settings in `wrangler.toml`, and you do not need any plain-text variables.** Personal values (`ALLOWED_IPS`, `REDDIT_USER_AGENT`) go in as **Secrets**; they are write-only, never shown in the dashboard again, and never copied into a repository by Cloudflare's "keep wrangler.toml consistent" pull requests. The code reads both exactly the same way as plain variables. Every tunable below has a default, so leave them unset unless you want to change one.
+
+- `ALLOWED_IPS` — **Secret.** Comma-separated IP addresses or CIDRs, e.g. `203.0.113.10,2001:db8:1234::/48`. Empty or invalid denies everything. Required unless you use `FEED_TOKEN`.
+- `REDDIT_USER_AGENT` — **Secret** (it usually contains your Reddit username). Follow Reddit's format, e.g. `web:yourapp:1.0 (by u/yourname)`.
+- `FEED_BASE_URL` — optional; defaults to the hostname the request arrived on, so normally leave unset.
+- `UPSTREAM_MODE` — `api` (default: the Worker calls the Reddit API) or `snapshot` (no Reddit calls; only serves captures pushed to `/ingest`; see "When the API goes away").
+- `REFRESH_MIN_SECONDS` — default `3600` (60 min). `REFRESH_FLOOR_SECONDS` — lowest `?refresh=` override, default `900`.
 - `CACHE_MAX_AGE_SECONDS` — cached feeds expire after this, default `86400` (24 h).
-- `REDDIT_MAX_CALLS_PER_MINUTE` — default 20; set below the limit Reddit has granted your app.
-- `REDDIT_MAX_CALLS_PER_DAY` — default 10,000; set to your own conservative budget.
+- `REDDIT_MAX_CALLS_PER_MINUTE` — default 20; set below the limit Reddit granted your app. `REDDIT_MAX_CALLS_PER_DAY` — default 10,000.
 - `SNAPSHOT_KEEP` (default 10 per feed) and `SNAPSHOT_RETENTION_DAYS` (default 30) — capture retention.
+
+If you do want to change a tunable, add it in the dashboard as **Text**. `wrangler.toml` sets `keep_vars = true`, so deploys do not remove dashboard-set variables.
+
+#### If Cloudflare says "Update wrangler.toml to keep settings consistent"
+
+Workers Builds shows this when the dashboard holds settings that the file does not. It is informational, and the build and deploy still succeed. You can ignore it, or fix it by keeping everything in Secrets as above (secrets are never part of the comparison). If Cloudflare opens an automatic pull request, **read the diff before merging**: it may copy plain-text variable values, which could include your IP, into this public repository. Close it instead if it does.
 
 ### Cloudflare secrets
 
-Set `REDDIT_CLIENT_ID` and `REDDIT_CLIENT_SECRET` as Worker **Secrets**, not plaintext variables. Two optional secrets (each must be at least 24 random characters, otherwise they are ignored and the feature stays off): `FEED_TOKEN` lets a reader whose IP you cannot allowlist (e.g. a cloud RSS service) use `&key=<token>`; `INGEST_TOKEN` authenticates the `/ingest` and `/sources` endpoints used by the home fetcher. Never use GitHub repository variables/secrets for Reddit credentials in this Workers Builds model.
-
-Cloudflare runtime variables and secrets are configured independently of the source repository. See [Cloudflare environment variables](https://developers.cloudflare.com/workers/configuration/environment-variables/) and [secrets](https://developers.cloudflare.com/workers/configuration/secrets/).
+The full list of secrets is in "Where each setting goes" above, with what each one does in step 5 below. Optional tokens must be at least 24 random characters, otherwise they are ignored and the feature stays off. Never use GitHub repository variables/secrets for Reddit credentials in this Workers Builds model. See Cloudflare's docs on [environment variables](https://developers.cloudflare.com/workers/configuration/environment-variables/) and [secrets](https://developers.cloudflare.com/workers/configuration/secrets/).
 
 ## Cloudflare setup, step by step
 
@@ -69,10 +106,12 @@ Menu names in the Cloudflare dashboard move around occasionally; the paths below
 
 **4. Create the Worker from Git.** Dashboard → **Workers & Pages → Create → Import a repository** (Workers Builds), pick your fork, then configure as in "Cloudflare Workers Builds settings" above. The Worker name must equal `name` in `wrangler.toml`.
 
-**5. Add the secrets.** Worker → **Settings → Variables and Secrets → Add**, choose type **Secret** (not Text) for each:
+**5. Add the secrets (including your IP list).** Worker → **Settings → Runtime variables and secrets → Add**, choose type **Secret** (not Text) for each:
 
 | Name | Required | What it is |
 |---|---|---|
+| `ALLOWED_IPS` | yes (unless `FEED_TOKEN`) | Your public IP/CIDR list |
+| `REDDIT_USER_AGENT` | recommended | Reddit-format User-Agent with your username |
 | `REDDIT_CLIENT_ID` | yes (api mode) | Your Reddit app's client ID |
 | `REDDIT_CLIENT_SECRET` | yes (api mode) | Your Reddit app's secret |
 | `ADMIN_TOKEN` | to clear caches | 24+ random chars; protects `/admin/purge` |
@@ -81,7 +120,7 @@ Menu names in the Cloudflare dashboard move around occasionally; the paths below
 
 Generate tokens with `openssl rand -hex 24`. Or from a terminal: `npx wrangler secret put REDDIT_CLIENT_SECRET` (it prompts, so the value never lands in shell history or the repo). Optional tokens that are unset or shorter than 24 characters are ignored and their feature stays off.
 
-**6. Add the plain-text variables** (same page, type **Text**): at minimum `ALLOWED_IPS` (your public IP or CIDR) and `REDDIT_USER_AGENT` (for example `web:yourapp:1.0 (by u/yourname)`). Everything else has a default; see the variable list above. `wrangler.toml` sets `keep_vars = true` so a deploy does not wipe the variables you set in the dashboard.
+**6. Leave plain-text variables empty.** Nothing needs to be set as **Text**: `ALLOWED_IPS` and `REDDIT_USER_AGENT` are already Secrets from step 5, and every other setting has a default (see "Settings" above). This also means there is nothing to copy into `wrangler.toml`. Only add a Text variable if you want to change a tunable such as `REFRESH_MIN_SECONDS`.
 
 **7. Attach a domain.** `workers_dev` is disabled on purpose. Worker → **Settings → Domains & Routes → Add → Custom domain**, using a hostname on a zone in your account (for example `rss.example.com`). Keep it proxied (orange cloud) so `CF-Connecting-IP` is trustworthy.
 

@@ -8,7 +8,7 @@ keep_vars = true
 [[d1_databases]]
 binding = "FEEDS_DB"
 database_name = "personal-reddit-feed-cache"
-database_id = "80da2df7-485f-42bd-a1ee-8b25bae4681d"
+database_id = "00000000-0000-0000-0000-000000000000"
 migrations_dir = "migrations"
 
 [triggers]
