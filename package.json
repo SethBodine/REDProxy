@@ -1,0 +1,22 @@
+{
+  "name": "personal-reddit-feed-cache",
+  "version": "0.2.0",
+  "description": "A private-IP-allowlisted Reddit RSS cache for Cloudflare Workers",
+  "license": "MIT",
+  "private": false,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "node --test",
+    "db:create": "wrangler d1 create personal-reddit-feed-cache",
+    "db:migrate": "wrangler d1 migrations apply FEEDS_DB --remote",
+    "fetcher": "node scripts/fetcher.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}

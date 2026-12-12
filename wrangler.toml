@@ -1,0 +1,18 @@
+name = "personal-reddit-feed-cache"
+main = "src/index.js"
+compatibility_date = "2026-11-24"
+workers_dev = false
+# Deploys must not wipe variables you set in the Cloudflare dashboard.
+keep_vars = true
+
+[[d1_databases]]
+binding = "FEEDS_DB"
+database_name = "personal-reddit-feed-cache"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+[triggers]
+crons = ["17 */6 * * *"]
+
+# Do not put ALLOWED_IPS, Reddit credentials, or user-specific values here.
+# Configure runtime variables/secrets in the Cloudflare dashboard instead.
