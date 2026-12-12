@@ -1,6 +1,9 @@
 name = "personal-reddit-feed-cache"
 main = "src/index.js"
 compatibility_date = "2026-11-24"
+# workers.dev switch. false = the https://<name>.<you>.workers.dev URL is DISABLED on every deploy
+# (requests then get Cloudflare's "error code: 1042"). Set true if you want to use that URL,
+# or leave false and use a custom domain (recommended for RSS readers; see README).
 workers_dev = false
 # Deploys must not wipe variables you set in the Cloudflare dashboard.
 keep_vars = true

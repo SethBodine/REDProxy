@@ -123,7 +123,12 @@ Generate tokens with `openssl rand -hex 24`. Or from a terminal: `npx wrangler s
 
 **6. Leave plain-text variables empty.** Nothing needs to be set as **Text**: `ALLOWED_IPS` and `REDDIT_USER_AGENT` are already Secrets from step 5, and every other setting has a default (see "Settings" above). This also means there is nothing to copy into `wrangler.toml`. Only add a Text variable if you want to change a tunable such as `REFRESH_MIN_SECONDS`.
 
-**7. Attach a domain.** `workers_dev` is disabled on purpose. Worker → **Settings → Domains & Routes → Add → Custom domain**, using a hostname on a zone in your account (for example `rss.example.com`). Keep it proxied (orange cloud) so `CF-Connecting-IP` is trustworthy.
+**7. Choose how the Worker is reached.** Pick one:
+
+- **Custom domain (recommended).** Worker → **Settings → Domains & Routes → Add → Custom domain**, using a hostname on a zone in your account (for example `rss.example.com`). Keep it proxied (orange cloud) so `CF-Connecting-IP` is trustworthy. Cloudflare recommends custom domains for anything beyond hobby use, and workers.dev requests always pass through Browser Integrity Check, which can block unusual clients such as scripts and some feed readers.
+- **workers.dev (quick start).** Set `workers_dev = true` in `wrangler.toml` and redeploy.
+
+> **Gotcha:** `wrangler.toml` wins over the dashboard. This repo ships with `workers_dev = false`, so every deploy **disables** the workers.dev URL, even if you just switched it on in Settings → Domains & Routes. Symptom: HTTP 404 with the body `error code: 1042` (a Cloudflare page, not this Worker: it has none of this Worker's security headers). Fix it in the toml, not the dashboard. A custom domain is unaffected by this setting.
 
 **8. Check the cron trigger.** Worker → **Settings → Trigger Events** should show `17 */6 * * *` (from `wrangler.toml`). It runs the cleanup that expires old cache rows and captures.
 
