@@ -26,6 +26,7 @@ In **Workers & Pages → your Worker → Settings → Build**:
 - Root directory: repository root.
 - Build command: `npm install && npm test && npm audit --audit-level=high`.
 - Deploy command: `npx wrangler deploy`.
+- **Node version:** the repo pins Node 22 in `.node-version` (the tests need 22.13 or newer). If your build log shows an older Node, set a build variable `NODE_VERSION=22`, which is the one legitimate use of the Build-only section.
 - **Variables & Secrets inside the Build section: leave empty.** Nothing in this project is needed at build time. (Cloudflare's docs call this field "Build variables and secrets".)
 - Disable automatic production deployment from other branches.
 - For this personal private feed service, disable Preview deployments or use a separate preview Worker with no Reddit secrets, no D1 production binding, and no production allowlist.
@@ -198,13 +199,16 @@ DELETE FROM feed_cache WHERE web_url = 'https://www.reddit.com/r/selfhosted/new/
 Paste any supported Reddit URL into a feed address:
 
 ```
-https://rss.example.com/feed?s=https://reddit.com/u/example
+https://rss.example.com/feed?s=https://reddit.com/u/example      (or just /?s=...)
 https://rss.example.com/feed?s=https://www.reddit.com/r/selfhosted/top/?t=week
 https://rss.example.com/s=https://reddit.com/r/selfhosted          (path form)
+https://rss.example.com/r/selfhosted                                  (shortcut: Reddit path after your host)
+https://rss.example.com/u/example                                     (shortcut)
+https://rss.example.com/search?q=cats&sort=top                        (shortcut)
 https://rss.example.com/feed?s=...&refresh=120&limit=50             (optional)
 ```
 
-Supported: subreddits (`/r/x`, multis like `/r/a+b`, `/new|hot|top|rising|controversial|best`), subreddit comments, single threads, users (`/u/x`, `/user/x/comments`), and `/search?q=`. `old.`, `np.`, `new.` and `m.` hosts and `.rss`/`.json` suffixes are normalised, so every spelling of the same feed shares **one** cache row and one Reddit call. The older `/r/{sub}/.rss` style paths still work.
+Supported: subreddits (`/r/x`, multis like `/r/a+b`, `/new|hot|top|rising|controversial|best`), subreddit comments, single threads, users (`/u/x`, `/user/x/comments`), and `/search?q=`. `old.`, `np.`, `new.` and `m.` hosts and `.rss`/`.json` suffixes are normalised, so every spelling of the same feed shares **one** cache row and one Reddit call. The older `/r/{sub}/.rss` style paths still work. Anything else returns a `404` (or `400` for a bad `s=`) whose body lists the accepted forms.
 
 `limit` is 1–100 (default 25; keep it modest on the Workers free plan, which allows very little CPU per request). `t=hour|day|week|month|year|all` applies to top/controversial. `refresh=<minutes>` overrides the freshness window, clamped between `REFRESH_FLOOR_SECONDS` and the cache retention.
 

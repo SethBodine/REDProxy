@@ -1,6 +1,6 @@
 {
   "name": "personal-reddit-feed-cache",
-  "version": "0.2.0",
+  "version": "0.3.8",
   "description": "A private-IP-allowlisted Reddit RSS cache for Cloudflare Workers",
   "license": "MIT",
   "private": false,
@@ -14,7 +14,7 @@
     "fetcher": "node scripts/fetcher.mjs"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22.13"
   },
   "devDependencies": {
     "wrangler": "^4.0.0"

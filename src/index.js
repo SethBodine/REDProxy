@@ -285,6 +285,16 @@ function authorised(request, url, env) {
   const t = env.FEED_TOKEN;   // optional alternative for cloud readers whose IPs you cannot allowlist
   return Boolean(t && String(t).length >= 24 && safeEqual(url.searchParams.get('key'), t));
 }
+const USAGE = `Unsupported or invalid feed path.
+
+Accepted forms:
+  /?s=https://www.reddit.com/r/NAME              same as /feed?s=...
+  /feed?s=https://www.reddit.com/r/NAME          subreddit (also r/a+b, /top?t=week, /comments)
+  /feed?s=https://www.reddit.com/u/NAME          user (also /user/NAME/comments)
+  /feed?s=https://www.reddit.com/r/NAME/comments/ID/   one thread
+  /feed?s=https://www.reddit.com/search?q=TERM   search
+  /r/NAME, /u/NAME, /search?q=TERM               shortcuts for the same thing
+Optional: &limit=1-100  &t=hour|day|week|month|year|all  &refresh=MINUTES`;
 const ALLOWED_QUERY = new Set(['q', 'sort', 'limit', 't', 's', 'refresh', 'key']);
 
 export default {
@@ -308,18 +318,20 @@ export default {
 
     let feed = null;
     let source = null;
-    if (url.pathname === '/feed') {
+    if (['/feed', ''].includes(url.pathname.replace(/\/+$/, ''))) {   // /feed?s=...  or  /?s=...
       source = url.searchParams.get('s');
-      if (!source) return response('Missing s= parameter', 400);
+      if (!source) return response(`Missing s= parameter.\n\n${USAGE}`, 400);
     } else if (url.pathname.startsWith('/s=')) {           // https://host/s=https://reddit.com/u/example
       try { source = decodeURIComponent(url.pathname.slice(3)); } catch { return response('Bad URL encoding', 400); }
     }
     if (source !== null) {
       feed = resolveSource(source, url.searchParams);
-      if (!feed) return response('Unsupported Reddit URL', 400);
+      if (!feed) return response(`Unsupported Reddit URL.\n\n${USAGE}`, 400);
     } else {
       feed = routeFeed(url);                                // legacy /r/x/.rss style paths
-      if (!feed) return response('Unsupported or invalid feed path', 404);
+      // Convenience: a Reddit path appended to this host, e.g. /r/selfhosted, /u/example, /search?q=cats
+      if (!feed && /^\/(?:r|u|user)\/|^\/search\/?$/.test(url.pathname)) feed = resolveSource(`https://www.reddit.com${url.pathname}`, url.searchParams);
+      if (!feed) return response(USAGE, 404);
     }
     return serveFeed(feed, request, env, ctx, cfg, refreshWindow(cfg, url.searchParams.get('refresh')));
   },

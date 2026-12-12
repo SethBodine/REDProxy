@@ -1,5 +1,8 @@
 // Minimal D1 emulator on node:sqlite so the real SQL (ON CONFLICT, RETURNING, windows) is exercised in tests.
-import { DatabaseSync } from 'node:sqlite';
+// node:sqlite is unflagged from Node 22.13. Fail with a clear message rather than a cryptic import error.
+const { DatabaseSync } = await import('node:sqlite').catch(() => {
+  throw new Error(`Tests need Node >= 22.13 (found ${process.version}). Set the build's Node version via .node-version or NODE_VERSION.`);
+});
 import { readFileSync, readdirSync } from 'node:fs';
 
 export function makeDb() {

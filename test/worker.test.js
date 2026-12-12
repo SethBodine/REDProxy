@@ -331,3 +331,31 @@ test('purge fails closed when ADMIN_TOKEN is unset or weak', async () => {
     assert.equal((await purge(t, '?all=1', tok || '')).status, 403);
   }
 });
+
+test('shortcut paths and trailing slashes work; unknown paths get a helpful 404', async () => {
+  const t = setup();
+  assert.equal((await t.get('/r/selfhosted')).status, 200);
+  assert.match(t.listingCalls()[0], /\/r\/selfhosted\/new\.json/);
+  assert.equal((await t.get('/u/Example')).status, 200);
+  assert.match(t.listingCalls()[1], /\/user\/example\/submitted\.json/);
+  assert.equal((await t.get('/search?q=cats&sort=top')).status, 200);
+  assert.match(t.listingCalls()[2], /\/search\.json\?q=cats&sort=top/);
+  assert.equal((await t.get('/feed/?s=' + encodeURIComponent('https://reddit.com/r/x'))).status, 200);
+  const bad = await t.get('/nonsense');
+  assert.equal(bad.status, 404);
+  assert.match(await bad.text(), /Accepted forms:[\s\S]*\/feed\?s=/);
+  const badSource = await t.get('/feed?s=' + encodeURIComponent('https://evil.example/r/x'));
+  assert.equal(badSource.status, 400);
+  assert.match(await badSource.text(), /Accepted forms/);
+  assert.equal(t.listingCalls().length, 4);
+});
+
+test('root path /?s=<url> works like /feed?s=<url>; bare / explains usage', async () => {
+  const t = setup();
+  const r = await t.get('/?s=' + encodeURIComponent('https://www.reddit.com/r/TessaFowler/'));
+  assert.equal(r.status, 200);
+  assert.match(t.listingCalls()[0], /\/r\/tessafowler\/new\.json/);
+  const bare = await t.get('/');
+  assert.equal(bare.status, 400);
+  assert.match(await bare.text(), /Accepted forms/);
+});
