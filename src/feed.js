@@ -86,7 +86,104 @@ function dateRss(seconds) {
 function httpUrl(value) {
   try { const u = new URL(String(value)); return u.protocol === 'https:' || u.protocol === 'http:' ? u.toString() : ''; } catch { return ''; }
 }
-function renderItem(d) {
+// ---------- Media (images, galleries, video, link thumbnails) ----------
+// Policy: any public HTTPS host may be embedded EXCEPT hosts on the operator's blocklist (MEDIA_BLOCKED_HOSTS).
+// Always refused regardless of configuration, because they target the reader's own network rather than taste:
+// non-HTTPS, credentials in the URL, explicit ports, IP-address hosts, and localhost/internal-style names.
+const INTERNAL_SUFFIX = /\.(?:local|localhost|internal|lan|home|corp|intranet|test|invalid)$/;
+function isPublicHostname(h) {
+  if (!h || h.startsWith('[') || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(h)) return false;   // IPv6 / IPv4 literals
+  if (!h.includes('.') || h === 'localhost' || INTERNAL_SUFFIX.test(h)) return false;
+  return /^[a-z0-9.-]+$/.test(h);
+}
+const isBlockedHost = (h, blocked) => blocked.some((b) => h === b || h.endsWith(`.${b}`));
+/** Return a normalised URL if it may be embedded, else ''. */
+export function mediaUrl(value, blocked = []) {
+  try {
+    const u = new URL(String(value || ''));
+    const host = u.hostname.toLowerCase();
+    if (u.protocol !== 'https:' || u.username || u.password || u.port) return '';
+    if (!isPublicHostname(host) || isBlockedHost(host, blocked)) return '';
+    return u.toString();
+  } catch { return ''; }
+}
+const MIME_EXT = { 'image/jpg': 'jpg', 'image/jpeg': 'jpg', 'image/png': 'png', 'image/gif': 'gif', 'image/webp': 'webp' };
+const IMAGE_EXT = /\.(?:jpe?g|png|gif|webp|avif|bmp)$/i;
+const VIDEO_EXT = /\.(?:mp4|webm|mov|m4v)$/i;
+const MAX_GALLERY = 20;
+
+/** Crossposts keep their media on the parent post. */
+function mediaSource(d) {
+  const hasMedia = (x) => x && typeof x === 'object' && (x.is_gallery || x.media || x.secure_media || x.preview || x.post_hint);
+  if (hasMedia(d)) return d;
+  const parent = Array.isArray(d.crosspost_parent_list) ? d.crosspost_parent_list[0] : null;
+  return hasMedia(parent) ? parent : d;
+}
+const img = (src, alt) => `<img src="${xml(src)}" alt="${xml(alt)}"/>`;   // no width/height: the reader decides sizing
+const wrapLink = (href, inner) => (href ? `<a href="${xml(href)}">${inner}</a>` : inner);
+const videoTag = (src, type, poster, loop) => `<p><video controls preload="none"${poster ? ` poster="${xml(poster)}"` : ''}${loop ? ' loop muted playsinline' : ''}><source src="${xml(src)}" type="${type}"/></video></p>`;
+
+function renderMedia(post, title, opts = {}) {
+  const d = mediaSource(post);
+  const mu = (v) => mediaUrl(v, opts.blockedHosts || []);
+  if ((post.over_18 || d.over_18 || post.spoiler || d.spoiler) && !opts.nsfwMedia) {
+    return '<p><small>Media hidden (NSFW or spoiler). Set INCLUDE_NSFW_MEDIA=true to show it.</small></p>';
+  }
+  const preview = d.preview?.images?.[0];
+  const previewSrc = mu(preview?.source?.url);   // source = full size; we never pick a smaller rendition
+  const target = !post.is_self && !post.body ? httpUrl(d.url || post.url) : '';
+
+  // 1. Gallery: every image, in the author's order, at original size
+  if (d.is_gallery && Array.isArray(d.gallery_data?.items) && d.media_metadata && typeof d.media_metadata === 'object') {
+    const out = [];
+    for (const item of d.gallery_data.items.slice(0, MAX_GALLERY)) {
+      const id = String(item?.media_id || '');
+      const meta = d.media_metadata[id];
+      if (!/^[a-z0-9]+$/i.test(id) || !meta || (meta.status && meta.status !== 'valid')) continue;
+      const ext = MIME_EXT[String(meta.m || '').toLowerCase()];
+      const src = (ext && mu(`https://i.redd.it/${id}.${ext}`)) || mu(meta.s?.u) || mu(meta.s?.gif);
+      if (!src) continue;
+      out.push(`<p>${img(src, item.caption || title)}${item.caption ? `<br/><small>${xml(clean(item.caption).slice(0, 500))}</small>` : ''}</p>`);
+    }
+    if (out.length) return out.join('');
+  }
+
+  // 2. Reddit-hosted video / Reddit's converted GIFs and RedGifs-style previews. HLS carries audio where supported; MP4 fallback is silent.
+  const rv = d.secure_media?.reddit_video || d.media?.reddit_video || d.preview?.reddit_video_preview;
+  if (rv && typeof rv === 'object') {
+    const mp4 = mu(rv.fallback_url), hls = mu(rv.hls_url);
+    if (mp4 || hls) {
+      const sources = `${hls ? `<source src="${xml(hls)}" type="application/vnd.apple.mpegurl"/>` : ''}${mp4 ? `<source src="${xml(mp4)}" type="video/mp4"/>` : ''}`;
+      return `<p><video controls preload="none"${previewSrc ? ` poster="${xml(previewSrc)}"` : ''}${rv.is_gif ? ' loop muted playsinline' : ''}>${sources}</video></p>`;
+    }
+  }
+
+  // 3. GIF posts that Reddit also offers as MP4
+  const gifMp4 = mu(preview?.variants?.mp4?.source?.url);
+  if (gifMp4) return videoTag(gifMp4, 'video/mp4', previewSrc, true);
+
+  // 4. The post's own link is a media file on any host (i.redd.it, imgur, redgifs CDN, ...)
+  const directUrl = mu(d.url);
+  if (directUrl) {
+    const path = new URL(directUrl).pathname;
+    const host = new URL(directUrl).hostname;
+    if (/\.gifv$/i.test(path)) return videoTag(directUrl.replace(/\.gifv(?=$|[?#])/i, '.mp4'), 'video/mp4', previewSrc, true);   // imgur .gifv is an MP4
+    if (VIDEO_EXT.test(path)) return videoTag(directUrl, /\.webm$/i.test(path) ? 'video/webm' : 'video/mp4', previewSrc, false);
+    if (host !== 'v.redd.it' && (IMAGE_EXT.test(path) || d.post_hint === 'image')) return `<p>${img(directUrl, title)}</p>`;
+  }
+
+  // 5. Link posts (YouTube, RedGifs, news...): the best picture we have, linked to the real target
+  if (previewSrc) return `<p>${wrapLink(target, img(previewSrc, title))}</p>`;
+  const oembedThumb = mu(d.secure_media?.oembed?.thumbnail_url || d.media?.oembed?.thumbnail_url);
+  if (oembedThumb) return `<p>${wrapLink(target, img(oembedThumb, title))}</p>`;
+
+  // 6. Last resort: the small thumbnail, when it is an actual URL ("self"/"default" are not)
+  const thumb = mu(d.thumbnail);
+  if (thumb) return `<p>${wrapLink(target, img(thumb, title))}</p>`;
+  return '';
+}
+
+function renderItem(d, opts = {}) {
   const permalink = typeof d.permalink === 'string' && d.permalink.startsWith('/') ? `https://www.reddit.com${d.permalink}` : '';
   const title = clean(d.title || (d.body ? `Comment by ${d.author || '[deleted]'}` : 'Reddit item')).slice(0, 300);
   const text = clean(d.selftext || d.body || '').slice(0, MAX_ITEM_TEXT);
@@ -94,6 +191,7 @@ function renderItem(d) {
   const guid = d.name || permalink || `${d.id || title}`;
   const parts = [];
   if (text) parts.push(`<p>${xml(text).replace(/\n/g, '<br/>')}</p>`);
+  try { const media = renderMedia(d, title, opts); if (media) parts.push(media); } catch { /* media is optional: never break the item */ }
   if (external && external !== permalink) parts.push(`<p><a href="${xml(external)}">Linked content</a></p>`);
   if (permalink) parts.push(`<p><a href="${xml(permalink)}">Open on Reddit</a></p>`);
   const meta = [d.score != null ? `${d.score} points` : '', d.num_comments != null ? `${d.num_comments} comments` : ''].filter(Boolean).join(' · ');
@@ -103,14 +201,14 @@ function renderItem(d) {
 function wrap(items, label, selfUrl, webUrl) {
   return `<?xml version="1.0" encoding="UTF-8"?><rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:atom="http://www.w3.org/2005/Atom"><channel><title>${xml(label)}</title><link>${xml(webUrl || 'https://www.reddit.com/')}</link><description>Cached personal Reddit feed</description><lastBuildDate>${new Date().toUTCString()}</lastBuildDate><atom:link href="${xml(selfUrl)}" rel="self" type="application/rss+xml"/>${items.join('')}</channel></rss>`;
 }
-export function toRss(data, label, selfUrl, webUrl) {
+export function toRss(data, label, selfUrl, webUrl, opts = {}) {
   assertListing(data);
   const out = [];
   let bytes = 0;
   for (const child of listingItems(data)) {
     if (!child || child.kind === 'more' || !child.data || typeof child.data !== 'object') continue;
     try {
-      const item = renderItem(child.data);
+      const item = renderItem(child.data, opts);
       bytes += item.length;
       if (bytes > MAX_FEED_BYTES) break;     // keep the newest items, drop the tail
       out.push(item);

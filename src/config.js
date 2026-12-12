@@ -4,6 +4,16 @@ function int(value, fallback, min, max) {
   return Math.max(min, Math.min(max, Number.isFinite(n) ? n : fallback));
 }
 
+/** Comma/space/semicolon-separated hostnames. Invalid entries are skipped; a leading "*." or "." is ignored. */
+export function parseHostList(value) {
+  const out = [];
+  for (const raw of String(value || '').split(/[\s,;]+/)) {
+    const h = raw.trim().toLowerCase().replace(/^\*?\./, '');
+    if (/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/.test(h) && out.length < 500 && !out.includes(h)) out.push(h);
+  }
+  return out;
+}
+
 export function config(env) {
   const mode = String(env.UPSTREAM_MODE || 'api').toLowerCase() === 'snapshot' ? 'snapshot' : 'api';
   const minRefresh = int(env.REFRESH_MIN_SECONDS, 3600, 60, 86400);
@@ -21,6 +31,8 @@ export function config(env) {
     perDay: int(env.REDDIT_MAX_CALLS_PER_DAY, 10000, 1, 100000),
     snapshotKeep: int(env.SNAPSHOT_KEEP, 10, 1, 50),
     snapshotRetentionDays,
+    mediaBlockedHosts: parseHostList(env.MEDIA_BLOCKED_HOSTS),   // hostnames (and their subdomains) never embedded
+    nsfwMedia: ['1', 'true', 'yes'].includes(String(env.INCLUDE_NSFW_MEDIA || '').toLowerCase()),   // show images/video for NSFW or spoiler posts
     userAgent: env.REDDIT_USER_AGENT || 'web:personal-feed-cache:0.2 (personal use)'
   };
 }

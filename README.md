@@ -80,6 +80,8 @@ Configure these under **Worker → Settings → Runtime variables and secrets** 
 - `REFRESH_MIN_SECONDS` — default `3600` (60 min). `REFRESH_FLOOR_SECONDS` — lowest `?refresh=` override, default `900`.
 - `CACHE_MAX_AGE_SECONDS` — cached feeds expire after this, default `86400` (24 h).
 - `REDDIT_MAX_CALLS_PER_MINUTE` — default 20; set below the limit Reddit granted your app. `REDDIT_MAX_CALLS_PER_DAY` — default 10,000.
+- `MEDIA_BLOCKED_HOSTS` — hostnames you never want embedded, comma/space separated, e.g. `tracker.example, ads.example`. A name also blocks its subdomains (`cdn.tracker.example`). Not sensitive, so a plain Text variable is fine. Blocked hosts remain as ordinary links; they are just not loaded inline. Invalid entries are skipped and the rest still apply. Default: empty.
+- `INCLUDE_NSFW_MEDIA` — `true` to embed images/video for NSFW or spoiler posts. Default off: those posts show a short "media hidden" note instead.
 - `SNAPSHOT_KEEP` (default 10 per feed) and `SNAPSHOT_RETENTION_DAYS` (default 30) — capture retention.
 
 If you do want to change a tunable, add it in the dashboard as **Text**. `wrangler.toml` sets `keep_vars = true`, so deploys do not remove dashboard-set variables.
@@ -142,6 +144,25 @@ curl -i "https://rss.example.com/feed?s=https://www.reddit.com/r/selfhosted"
 The second response should be `200`, `application/rss+xml`, with `X-Feed-Cache: MISS`; repeating it should say `HIT`.
 
 For local development, copy `.env.example` to `.dev.vars` (git-ignored) and use throwaway values; never put production secrets in a shared or public place.
+
+## Images and video in feeds
+
+Posts include their media inline; **nothing is resized** (the reader scales it, and no `width`/`height` attributes are written):
+
+| Post type | What the feed contains |
+|---|---|
+| Image link (Reddit, Imgur, or any host) | The image at original size |
+| Gallery | Every image in the author's order at original size, with captions (up to 20) |
+| Reddit-hosted video | A `<video>` with the HLS stream first (carries audio where the reader supports it) and the MP4 as fallback (**silent**: Reddit serves audio separately), plus the preview as poster |
+| GIF / `.gifv` / `.mp4` / `.webm` link | A `<video>` (GIFs and `.gifv` loop muted); Imgur `.gifv` is switched to its MP4 |
+| Link post (YouTube, RedGifs, news...) | Reddit's preview image of the page (or the site's own thumbnail), linked to the real target |
+| Crosspost | The original post's media |
+
+**Policy: any public HTTPS host is allowed, except hosts on your blocklist** (`MEDIA_BLOCKED_HOSTS`, above). Blocked hosts are still linked, just not loaded inline. A few rules are **not configurable**, because they protect your own network rather than your taste: HTTPS only, no credentials or explicit ports in the URL, no IP-address hosts, and no `localhost` or internal-style names (`.local`, `.internal`, single-label names), so a post cannot make your reader probe devices on your home network. Iframes and scripts are never embedded; third-party embeds such as RedGifs players appear as a linked thumbnail (or a video, where Reddit or the post links to a media file directly).
+
+Because embedded media is fetched by *your reader* directly from the host, an open policy lets any host that appears in a post see your reader's request. If that matters, add the hosts you distrust to `MEDIA_BLOCKED_HOSTS`. Changing the blocklist affects feeds as they re-render, so clear the cache (see "Clearing caches") for it to apply immediately.
+
+NSFW and spoiler media are hidden unless `INCLUDE_NSFW_MEDIA=true`. Whether a reader displays `<video>` depends on the reader; most show images, and some strip video tags, in which case use the "Open on Reddit" link. Feeds cached before upgrading gain media when they next refresh (within the freshness window), or immediately after you clear the cache.
 
 ## Headers reflected from Reddit
 

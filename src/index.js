@@ -128,7 +128,7 @@ async function fetchFeed(feed, env, cfg, selfUrl) {
   });
   if (r.status === 401) tokenCache.token = '';
   if (!r.ok) throw new UpstreamError(r.status, r.headers.get('Retry-After'));
-  const body = toRss(await r.json(), feed.label, selfUrl, feed.webUrl);   // throws on non-listing bodies
+  const body = toRss(await r.json(), feed.label, selfUrl, feed.webUrl, { nsfwMedia: cfg.nsfwMedia, blockedHosts: cfg.mediaBlockedHosts });   // throws on non-listing bodies
   return { body, upstream: pickHeaders(r.headers) };
 }
 
@@ -248,7 +248,7 @@ async function handleIngest(request, env, cfg) {
   }
   let rss;
   try {
-    rss = toRss(JSON.parse(body), feed.label, selfUrl, feed.webUrl);      // Reddit listing JSON: same parser as API mode
+    rss = toRss(JSON.parse(body), feed.label, selfUrl, feed.webUrl, { nsfwMedia: cfg.nsfwMedia, blockedHosts: cfg.mediaBlockedHosts });      // Reddit listing JSON: same parser as API mode
   } catch {                                                               // anything else: "page changed" items from history
     const { results } = await db.prepare('SELECT status, content_type, headers_json, body_hash, body, fetched_at FROM snapshots WHERE feed_key=?1 ORDER BY fetched_at DESC, id DESC LIMIT ?2').bind(feed.key, cfg.snapshotKeep).all();
     rss = snapshotsToRss(results, feed.label, selfUrl, feed.webUrl);
