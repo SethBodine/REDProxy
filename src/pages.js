@@ -131,6 +131,7 @@ ${stat(`${num(b.lastMinute)} / ${num(b.perMinuteLimit)}`, 'Reddit calls, last mi
 ${cf ? `<section class="card"><h2>Configuration</h2>${kv([
     ['Mode', esc(cf.mode)], ['Refresh window', `${esc(fmtDur(cf.refreshMinSeconds))} (override floor ${esc(fmtDur(cf.refreshFloorSeconds))})`],
     ['Cache retention', esc(fmtDur(cf.servedUpToSeconds))], ['Post text limit', `${num(cf.itemTextMaxChars)} characters`],
+    ['Image width limit', cf.imageMaxWidth ? `${num(cf.imageMaxWidth)} px` : 'original size'],
     ['Blocked media hosts', num(cf.mediaBlockedHosts)], ['NSFW media', cf.nsfwMedia ? 'shown' : 'hidden'], ['Snapshots kept', `${cf.snapshotKeep} per feed, ${cf.snapshotRetentionDays} days`]])}
 <p class="mute" style="margin:.9rem 0 .25rem">Secrets (presence only, values are never shown)</p>${kv([
     ['Reddit credentials', yn(k.redditCredentials)], ['Reddit User-Agent', yn(k.userAgent)], ['Allowed IP entries', k.allowedIpEntries ? `<span class="ok">${k.allowedIpEntries}</span>` : '<span class="mute">none</span>'],

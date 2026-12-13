@@ -33,6 +33,7 @@ export function config(env) {
     snapshotRetentionDays,
     mediaBlockedHosts: parseHostList(env.MEDIA_BLOCKED_HOSTS),   // hostnames (and their subdomains) never embedded
     itemTextMaxChars: int(env.ITEM_TEXT_MAX_CHARS, 4096, 0, 40000),   // 0 = titles and media only
+    imageMaxWidth: int(env.IMAGE_MAX_WIDTH, 640, 0, 8192),   // widest picture to embed, in pixels; 0 = original size
     nsfwMedia: ['1', 'true', 'yes'].includes(String(env.INCLUDE_NSFW_MEDIA || '').toLowerCase()),   // show images/video for NSFW or spoiler posts
     userAgent: env.REDDIT_USER_AGENT || 'web:personal-feed-cache:0.2 (personal use)'
   };

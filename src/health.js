@@ -74,7 +74,7 @@ export async function collectHealth(env, cfg, viewer = {}) {
   const rules = parseAllowlist(env.ALLOWED_IPS);
   out.config = {
     mode: cfg.mode, refreshMinSeconds: cfg.minRefresh, refreshFloorSeconds: cfg.floor, cacheMaxAgeSeconds: cfg.cacheMaxAge, servedUpToSeconds: cfg.maxAge,
-    callsPerMinute: cfg.perMinute, callsPerDay: cfg.perDay, itemTextMaxChars: cfg.itemTextMaxChars, mediaBlockedHosts: cfg.mediaBlockedHosts.length,
+    callsPerMinute: cfg.perMinute, callsPerDay: cfg.perDay, itemTextMaxChars: cfg.itemTextMaxChars, imageMaxWidth: cfg.imageMaxWidth, mediaBlockedHosts: cfg.mediaBlockedHosts.length,
     nsfwMedia: cfg.nsfwMedia, snapshotKeep: cfg.snapshotKeep, snapshotRetentionDays: cfg.snapshotRetentionDays
   };
   out.configured = {   // presence only, never values

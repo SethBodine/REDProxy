@@ -15,7 +15,7 @@ let tokenCache = { token: '', expires: 0, failedUntil: 0, credentials: '' };
 class UpstreamError extends Error { constructor(status, retryAfter = 0) { super(`Reddit API returned ${status}`); this.status = status; this.retryAfter = Number(retryAfter) || 0; } }
 class BudgetError extends Error { constructor() { super('Configured Reddit API request budget reached'); } }
 
-const renderOpts = (cfg) => ({ nsfwMedia: cfg.nsfwMedia, blockedHosts: cfg.mediaBlockedHosts, maxTextChars: cfg.itemTextMaxChars });
+const renderOpts = (cfg) => ({ nsfwMedia: cfg.nsfwMedia, blockedHosts: cfg.mediaBlockedHosts, maxTextChars: cfg.itemTextMaxChars, imageMaxWidth: cfg.imageMaxWidth });
 const now = () => Math.floor(Date.now() / 1000);
 function response(body, status, extra = {}) {
   return new Response(body, { status, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', ...SEC_HEADERS, ...extra } });

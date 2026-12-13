@@ -148,13 +148,17 @@ For local development, copy `.env.example` to `.dev.vars` (git-ignored) and use 
 
 ## Images and video in feeds
 
-Posts include their media inline; **nothing is resized** (the reader scales it, and no `width`/`height` attributes are written):
+Posts include their media inline. Pictures use **Reddit's own signed image URLs and the sizes Reddit publishes** for them (the same kind of address Reddit's website loads, e.g. `cf.preview.redd.it/...-v0-<id>.jpeg?width=1080&crop=smart&auto=webp&s=<signature>`). Each `<img>` gets `width` and `height` from Reddit's data plus `style="max-width:100%;height:auto"`, so readers that ignore CSS still get a bounded size and ones that honour it shrink the picture to their pane. Reddit lists several sizes per picture (typically 108, 216, 320, 640, 960 and 1080 pixels wide); the feed uses the **largest one not wider than `IMAGE_MAX_WIDTH`**.
+
+- `IMAGE_MAX_WIDTH` — widest picture to embed, in pixels. Default `640`. `1080` matches Reddit's own website; `0` means original size (the full file at its real dimensions, which can be several thousand pixels wide). A picture with no size smaller than the limit uses its smallest file and is held to the limit by its `width`/`height` attributes. Plain Text variable; clear the cache afterwards (feeds already cached keep the size they were built with until they refresh).
+
+If an image shows as a black box saying *"If you are looking for an image, it was probably deleted"*, that is a placeholder served for a URL Reddit refuses to serve to that request. Earlier versions of this project built plain `i.redd.it/<id>.jpg` addresses for galleries, which can trigger it; the signed addresses Reddit supplies are now used instead, and the constructed form only as a last resort when Reddit supplies none.
 
 | Post type | What the feed contains |
 |---|---|
-| Image link (Reddit, Imgur, or any host) | The image at original size |
-| Gallery | Every image in the author's order at original size, with captions (up to 20) |
-| Reddit-hosted video | A `<video>` with the HLS stream first (carries audio where the reader supports it) and the MP4 as fallback (**silent**: Reddit serves audio separately), plus the preview as poster |
+| Image link (Reddit, Imgur, or any host) | Reddit's resized signed copy within `IMAGE_MAX_WIDTH`, or the original file when the limit is `0` |
+| Gallery | Every image in the author's order, sized as above, with captions (up to 20) |
+| Reddit-hosted video | A `<video>` with the HLS stream first (carries audio where the reader supports it) and the MP4 as fallback (**silent**: Reddit serves audio separately), plus the preview as poster; sized from Reddit's video dimensions |
 | GIF / `.gifv` / `.mp4` / `.webm` link | A `<video>` (GIFs and `.gifv` loop muted); Imgur `.gifv` is switched to its MP4 |
 | Link post (YouTube, RedGifs, news...) | Reddit's preview image of the page (or the site's own thumbnail), linked to the real target |
 | Crosspost | The original post's media |
@@ -163,7 +167,14 @@ Posts include their media inline; **nothing is resized** (the reader scales it, 
 
 Because embedded media is fetched by *your reader* directly from the host, an open policy lets any host that appears in a post see your reader's request. If that matters, add the hosts you distrust to `MEDIA_BLOCKED_HOSTS`. Changing the blocklist affects feeds as they re-render, so clear the cache (see "Clearing caches") for it to apply immediately.
 
-NSFW and spoiler media are hidden unless `INCLUDE_NSFW_MEDIA=true` (only when the post actually has media; text-only posts are unaffected). Whether a reader displays `<video>` depends on the reader; most show images, and some strip video tags, in which case use the "Open on Reddit" link. Feeds cached before upgrading gain media when they next refresh (within the freshness window), or immediately after you clear the cache.
+### NSFW and mature content: two separate switches
+
+Showing NSFW pictures depends on **two independent things**, and only the first is set by this project:
+
+1. **Whether the feed shows NSFW/spoiler media: `INCLUDE_NSFW_MEDIA`.** Set the plain Text variable `INCLUDE_NSFW_MEDIA=true` under **Runtime variables and secrets**, then clear the cache (the "media hidden" note is stored inside cached feeds). That is all: it is **not** a Reddit setting, **not** a request header and **not** a query parameter. Without it, posts that have media and are marked NSFW or as a spoiler show "Media hidden: this post is marked NSFW. Open it on Reddit to view." Posts with no media (plain text, plain links) never get this note and keep their text. The status page shows "NSFW media: shown" or "hidden", which is the quickest way to confirm the Worker is reading the variable.
+2. **Whether Reddit's API returns NSFW posts to your app at all.** Reddit's "show mature content" choice is a preference on a logged-in *account*, and this Worker uses app-only credentials, which have no account. There is no header or setting in this project that changes it. To check what Reddit gives your credentials, request an NSFW subreddit's listing with the same two `curl` calls used to test your keys and look for posts with `"over_18": true`. If Reddit refuses or returns nothing, the limit is on Reddit's side and would need account-based login, which this project does not do. If *search* results omit NSFW posts, Reddit may need an extra search parameter; open an issue rather than assuming.
+
+**Other things to know.** Whether a reader displays `<video>` depends on the reader; most show images, and some strip video tags, in which case use the "Open on Reddit" link. Feeds cached before an upgrade, or before you change `IMAGE_MAX_WIDTH`, `INCLUDE_NSFW_MEDIA`, `ITEM_TEXT_MAX_CHARS` or `MEDIA_BLOCKED_HOSTS`, pick the change up when they next refresh (within the freshness window), or immediately after you clear the cache (see "Clearing caches").
 
 ## Home page and status page
 

@@ -119,29 +119,68 @@ function mediaSource(d) {
   const parent = Array.isArray(d.crosspost_parent_list) ? d.crosspost_parent_list[0] : null;
   return hasMedia(parent) ? parent : d;
 }
-const img = (src, alt) => `<img src="${xml(src)}" alt="${xml(alt)}"/>`;   // no width/height: the reader decides sizing
+// ---- sizing: use the dimensions and renditions Reddit publishes for each picture ----
+export const DEFAULT_IMAGE_WIDTH = 640;   // override with IMAGE_MAX_WIDTH; 0 = original size
+const unesc = (u) => String(u || '').replace(/&amp;/g, '&');   // responses fetched without raw_json=1 HTML-escape URLs, which breaks their signature
+const rend = (url, w, h) => ({ url: unesc(url), w: Number(w) > 0 ? Number(w) : 0, h: Number(h) > 0 ? Number(h) : 0 });
+/** The largest rendition not wider than maxW (0 = no limit, so the largest). If every one is wider, the smallest. */
+function pickRendition(list, maxW, mu) {
+  const all = list.map((c) => ({ ...c, url: mu(c.url) })).filter((c) => c.url);
+  if (!all.length) return null;
+  const widest = (a, b) => (b.w > a.w ? b : a);
+  if (!(maxW > 0)) return all.reduce(widest);
+  const fitting = all.filter((c) => c.w > 0 && c.w <= maxW);
+  if (fitting.length) return fitting.reduce(widest);
+  const known = all.filter((c) => c.w > 0);
+  return known.length ? known.reduce((a, b) => (b.w < a.w ? b : a)) : all[0];
+}
+/** width/height to write: Reddit's own numbers, scaled down (never up) to maxW, keeping the aspect ratio. */
+function dims(w, h, maxW) {
+  w = Number(w); h = Number(h);
+  if (!(w > 0 && h > 0)) return null;
+  if (maxW > 0 && w > maxW) return { w: maxW, h: Math.max(1, Math.round((h * maxW) / w)) };
+  return { w, h };
+}
+const FIT_STYLE = 'max-width:100%;height:auto';   // readers that honour CSS shrink to their pane; the attributes cover those that do not
+const sizeAttrs = (s) => (s ? ` width="${s.w}" height="${s.h}"` : '');
+const img = (src, alt, size) => `<img src="${xml(src)}" alt="${xml(alt)}"${sizeAttrs(size)} style="${FIT_STYLE}"/>`;
+const imgOf = (c, alt, maxW) => img(c.url, alt, dims(c.w, c.h, maxW));
 const wrapLink = (href, inner) => (href ? `<a href="${xml(href)}">${inner}</a>` : inner);
-const videoTag = (src, type, poster, loop) => `<p><video controls preload="none"${poster ? ` poster="${xml(poster)}"` : ''}${loop ? ' loop muted playsinline' : ''}><source src="${xml(src)}" type="${type}"/></video></p>`;
+const videoTag = (src, type, poster, loop, size) => `<p><video controls preload="none"${poster ? ` poster="${xml(poster)}"` : ''}${sizeAttrs(size)} style="${FIT_STYLE}"${loop ? ' loop muted playsinline' : ''}><source src="${xml(src)}" type="${type}"/></video></p>`;
 
 /** Builds the media HTML for a post (empty string when the post has none). */
 function buildMedia(post, title, opts = {}) {
   const d = mediaSource(post);
   const mu = (v) => mediaUrl(v, opts.blockedHosts || []);
+  const maxW = Number.isFinite(opts.imageMaxWidth) ? opts.imageMaxWidth : DEFAULT_IMAGE_WIDTH;
   const preview = d.preview?.images?.[0];
-  const previewSrc = mu(preview?.source?.url);   // source = full size; we never pick a smaller rendition
+  // Reddit's own signed renditions of the post's picture: the full-size source plus the smaller sizes it lists
+  const previewPick = preview?.source
+    ? pickRendition([rend(preview.source.url, preview.source.width, preview.source.height), ...(Array.isArray(preview.resolutions) ? preview.resolutions : []).map((r) => rend(r?.url, r?.width, r?.height))], maxW, mu)
+    : null;
+  const previewSrc = previewPick?.url || '';
   const target = !post.is_self && !post.body ? httpUrl(d.url || post.url) : '';
 
-  // 1. Gallery: every image, in the author's order, at original size
+  // 1. Gallery: every image in the author's order. Reddit's signed URLs first (they carry the sizes and are what Reddit itself loads);
+  //    a constructed i.redd.it URL only if Reddit supplied none.
   if (d.is_gallery && Array.isArray(d.gallery_data?.items) && d.media_metadata && typeof d.media_metadata === 'object') {
     const out = [];
     for (const item of d.gallery_data.items.slice(0, MAX_GALLERY)) {
       const id = String(item?.media_id || '');
       const meta = d.media_metadata[id];
       if (!/^[a-z0-9]+$/i.test(id) || !meta || (meta.status && meta.status !== 'valid')) continue;
-      const ext = MIME_EXT[String(meta.m || '').toLowerCase()];
-      const src = (ext && mu(`https://i.redd.it/${id}.${ext}`)) || mu(meta.s?.u) || mu(meta.s?.gif);
-      if (!src) continue;
-      out.push(`<p>${img(src, item.caption || title)}${item.caption ? `<br/><small>${xml(clean(item.caption).slice(0, 500))}</small>` : ''}</p>`);
+      const s = meta.s && typeof meta.s === 'object' ? meta.s : {};
+      const animated = String(meta.e || '').toLowerCase() === 'animatedimage';
+      const full = rend(animated ? (s.gif || s.u) : s.u, s.x, s.y);
+      const smaller = animated || !Array.isArray(meta.p) ? [] : meta.p.map((q) => rend(q?.u, q?.x, q?.y));
+      let c = pickRendition([full, ...smaller], maxW, mu);
+      if (!c) {
+        const ext = MIME_EXT[String(meta.m || '').toLowerCase()];
+        const fallback = ext && mu(`https://i.redd.it/${id}.${ext}`);
+        if (fallback) c = { url: fallback, w: Number(s.x) || 0, h: Number(s.y) || 0 };
+      }
+      if (!c) continue;
+      out.push(`<p>${imgOf(c, item.caption || title, maxW)}${item.caption ? `<br/><small>${xml(clean(item.caption).slice(0, 500))}</small>` : ''}</p>`);
     }
     if (out.length) return out.join('');
   }
@@ -152,13 +191,14 @@ function buildMedia(post, title, opts = {}) {
     const mp4 = mu(rv.fallback_url), hls = mu(rv.hls_url);
     if (mp4 || hls) {
       const sources = `${hls ? `<source src="${xml(hls)}" type="application/vnd.apple.mpegurl"/>` : ''}${mp4 ? `<source src="${xml(mp4)}" type="video/mp4"/>` : ''}`;
-      return `<p><video controls preload="none"${previewSrc ? ` poster="${xml(previewSrc)}"` : ''}${rv.is_gif ? ' loop muted playsinline' : ''}>${sources}</video></p>`;
+      return `<p><video controls preload="none"${previewSrc ? ` poster="${xml(previewSrc)}"` : ''}${sizeAttrs(dims(rv.width, rv.height, maxW))} style="${FIT_STYLE}"${rv.is_gif ? ' loop muted playsinline' : ''}>${sources}</video></p>`;
     }
   }
 
   // 3. GIF posts that Reddit also offers as MP4
-  const gifMp4 = mu(preview?.variants?.mp4?.source?.url);
-  if (gifMp4) return videoTag(gifMp4, 'video/mp4', previewSrc, true);
+  const gifSrc = preview?.variants?.mp4?.source;
+  const gifMp4 = mu(unesc(gifSrc?.url));
+  if (gifMp4) return videoTag(gifMp4, 'video/mp4', previewSrc, true, dims(gifSrc.width, gifSrc.height, maxW));
 
   // 4. The post's own link is a media file on any host (i.redd.it, imgur, redgifs CDN, ...)
   const directUrl = mu(d.url);
@@ -167,17 +207,23 @@ function buildMedia(post, title, opts = {}) {
     const host = new URL(directUrl).hostname;
     if (/\.gifv$/i.test(path)) return videoTag(directUrl.replace(/\.gifv(?=$|[?#])/i, '.mp4'), 'video/mp4', previewSrc, true);   // imgur .gifv is an MP4
     if (VIDEO_EXT.test(path)) return videoTag(directUrl, /\.webm$/i.test(path) ? 'video/webm' : 'video/mp4', previewSrc, false);
-    if (host !== 'v.redd.it' && (IMAGE_EXT.test(path) || d.post_hint === 'image')) return `<p>${img(directUrl, title)}</p>`;
+    if (host !== 'v.redd.it' && (IMAGE_EXT.test(path) || d.post_hint === 'image')) {
+      // With a size limit, use Reddit's resized signed copy (smaller download); with no limit, the original file.
+      if (previewPick && maxW > 0) return `<p>${imgOf(previewPick, title, maxW)}</p>`;
+      const src = preview?.source;
+      return `<p>${img(directUrl, title, host === 'i.redd.it' ? dims(src?.width, src?.height, maxW) : null)}</p>`;
+    }
   }
 
   // 5. Link posts (YouTube, RedGifs, news...): the best picture we have, linked to the real target
-  if (previewSrc) return `<p>${wrapLink(target, img(previewSrc, title))}</p>`;
-  const oembedThumb = mu(d.secure_media?.oembed?.thumbnail_url || d.media?.oembed?.thumbnail_url);
-  if (oembedThumb) return `<p>${wrapLink(target, img(oembedThumb, title))}</p>`;
+  if (previewPick) return `<p>${wrapLink(target, imgOf(previewPick, title, maxW))}</p>`;
+  const oembed = d.secure_media?.oembed || d.media?.oembed;
+  const oembedThumb = mu(oembed?.thumbnail_url);
+  if (oembedThumb) return `<p>${wrapLink(target, img(oembedThumb, title, dims(oembed.thumbnail_width, oembed.thumbnail_height, maxW)))}</p>`;
 
   // 6. Last resort: the small thumbnail, when it is an actual URL ("self"/"default" are not)
   const thumb = mu(d.thumbnail);
-  if (thumb) return `<p>${wrapLink(target, img(thumb, title))}</p>`;
+  if (thumb) return `<p>${wrapLink(target, img(thumb, title, dims(d.thumbnail_width, d.thumbnail_height, maxW)))}</p>`;
   return '';
 }
 
