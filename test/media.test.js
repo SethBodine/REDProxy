@@ -93,7 +93,7 @@ test('blocklist: listed hosts and their subdomains are not embedded (but stay as
   for (const url of ['https://tracker.example/p.png', 'https://cdn.tracker.example/p.png', 'https://media.redgifs.com/x.mp4']) {
     const d = desc(postWith({ post_hint: 'image', url }, opts));
     assert.doesNotMatch(d, /<img|<video|<source|\bsrc=/, url);
-    assert.match(d, new RegExp(`<a href="${url.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}">Linked content`), 'link preserved');
+    assert.ok(d.includes(`<a href="${url}">Linked content`), `link preserved for ${url}`);
   }
   assert.match(desc(postWith({ post_hint: 'image', url: 'https://i.imgur.com/ok.jpg' }, opts)), /<img src="https:\/\/i\.imgur\.com\/ok\.jpg"/);
   assert.match(desc(postWith({ post_hint: 'image', url: 'https://nottracker.example/ok.jpg' }, opts)), /<img/, 'suffix match is on whole labels only');

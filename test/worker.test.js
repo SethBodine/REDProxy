@@ -12,7 +12,7 @@ function setup({ env = {}, reddit } = {}) {
   const calls = [];
   globalThis.fetch = async (url, init) => {
     calls.push(String(url));
-    if (String(url).includes('/api/v1/access_token')) return Response.json({ access_token: 'tok', expires_in: 3600 });
+    if (new URL(String(url)).pathname === '/api/v1/access_token') return Response.json({ access_token: 'tok', expires_in: 3600 });
     return reddit ? reddit(String(url)) : Response.json(listing());
   };
   const pending = [];
@@ -27,7 +27,8 @@ function setup({ env = {}, reddit } = {}) {
     const res = await worker.fetch(new Request(`https://rss.example${path}`, { method: 'POST', headers: { Authorization: auth, 'CF-Connecting-IP': '198.51.100.1' }, body: JSON.stringify(body) }), fullEnv, ctx);
     return res;
   };
-  const listingCalls = () => calls.filter((c) => c.includes('oauth.reddit.com'));
+  const hostOf = (u) => { try { return new URL(u).hostname; } catch { return ''; } };
+  const listingCalls = () => calls.filter((c) => hostOf(c) === 'oauth.reddit.com');
   return { db, get, post, calls, listingCalls, env: fullEnv, ctx };
 }
 
@@ -241,7 +242,7 @@ test('secrets are sent to Reddit as Basic auth only, and never appear in respons
   const t = setup({ env: { REDDIT_CLIENT_ID: 'my-client-id-123', REDDIT_CLIENT_SECRET: 'my-client-secret-456' } });
   let seenAuth;
   const orig = globalThis.fetch;
-  globalThis.fetch = async (url, init) => { if (String(url).includes('access_token')) seenAuth = init.headers.Authorization; return orig(url, init); };
+  globalThis.fetch = async (url, init) => { if (new URL(String(url)).pathname === '/api/v1/access_token') seenAuth = init.headers.Authorization; return orig(url, init); };
   const r = await t.get('/feed?s=' + encodeURIComponent('https://reddit.com/r/x'));
   assert.equal(seenAuth, `Basic ${btoa('my-client-id-123:my-client-secret-456')}`);
   const everything = JSON.stringify([...r.headers]) + await r.text() + JSON.stringify(t.db.raw.prepare('SELECT * FROM feed_cache').all());
@@ -379,7 +380,7 @@ test('atom:link rel=self echoes the exact requested URL (validator-friendly), ne
   // token users: key= removed from the self link and from the body entirely
   const xk = await (await t.get(a + '&key=' + TOKEN, { ip: '192.0.2.50' })).text();
   assert.equal(selfOf(xk), 'https://rss.example' + a);
-  assert.doesNotMatch(xk, new RegExp(TOKEN));
+  assert.ok(!xk.includes(TOKEN), 'token never appears in the feed body');
   // & in the query is escaped for XML
   const xq = await (await t.get('/feed?s=' + encodeURIComponent('https://reddit.com/r/Killtony') + '&limit=5')).text();
   assert.match(selfOf(xq), /&amp;limit=5$/);

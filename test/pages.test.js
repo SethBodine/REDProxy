@@ -12,7 +12,7 @@ const listing = (n = 2) => ({ kind: 'Listing', data: { children: Array.from({ le
 
 function setup({ env = {}, dbOpts } = {}) {
   const db = makeDb(dbOpts);
-  globalThis.fetch = async (url) => (String(url).includes('access_token') ? Response.json({ access_token: 'tok', expires_in: 3600 }) : Response.json(listing()));
+  globalThis.fetch = async (url) => (new URL(String(url)).pathname === '/api/v1/access_token' ? Response.json({ access_token: 'tok', expires_in: 3600 }) : Response.json(listing()));
   const pending = [];
   const ctx = { waitUntil: (p) => pending.push(p) };
   const full = { FEEDS_DB: db, ALLOWED_IPS: '203.0.113.9', REDDIT_CLIENT_ID: 'id', REDDIT_CLIENT_SECRET: 'sec', REDDIT_USER_AGENT: 'web:test:1 (by u/t)', ...env };
@@ -30,7 +30,7 @@ const nonceOf = (res) => res.headers.get('content-security-policy').match(/'nonc
 const textPost = (selftext, opts) => toRss({ data: { children: [{ kind: 't3', data: { name: 't3_t', title: 'T', permalink: '/r/x/comments/t/', selftext } }] } }, 'L', 'https://s.example/f', '', opts);
 test('text: default 4096 characters, then an ellipsis and a note; exactly-at-limit text is untouched', () => {
   const long = textPost('a'.repeat(10000));
-  assert.match(long, new RegExp(`<p>a{4096}\u2026</p>`));
+  assert.ok(long.includes(`<p>${'a'.repeat(4096)}\u2026</p>`));
   assert.doesNotMatch(long, /a{4097}/);
   assert.match(long, /Text shortened to 4096 characters/);
   const exact = textPost('a'.repeat(4096));
@@ -53,7 +53,7 @@ test('text: ITEM_TEXT_MAX_CHARS parsing and bounds', () => {
 });
 test('text: the Worker applies ITEM_TEXT_MAX_CHARS to served feeds', async () => {
   const t = setup({ env: { ITEM_TEXT_MAX_CHARS: '1' } });
-  globalThis.fetch = async (u) => (String(u).includes('access_token') ? Response.json({ access_token: 'k', expires_in: 3600 }) : Response.json({ data: { children: [{ kind: 't3', data: { name: 't3_a', title: 'T', permalink: '/r/x/comments/a/', selftext: 'abcdef' } }] } }));
+  globalThis.fetch = async (u) => (new URL(String(u)).pathname === '/api/v1/access_token' ? Response.json({ access_token: 'k', expires_in: 3600 }) : Response.json({ data: { children: [{ kind: 't3', data: { name: 't3_a', title: 'T', permalink: '/r/x/comments/a/', selftext: 'abcdef' } }] } }));
   const xml = await (await t.get(feed('https://reddit.com/r/x'))).text();
   assert.match(xml, /<p>a\u2026<\/p>/);
 });
@@ -67,8 +67,8 @@ test('landing page: HTML, themed, nonce-based CSP, no external resources, exampl
   const html = await r.text();
   const n = nonceOf(r);
   assert.match(r.headers.get('content-security-policy'), /default-src 'none'/);
-  assert.match(html, new RegExp(`<style nonce="${n}">`));
-  assert.match(html, new RegExp(`<script nonce="${n}">`));
+  assert.ok(html.includes(`<style nonce="${n}">`));
+  assert.ok(html.includes(`<script nonce="${n}">`));
   assert.match(html, /Reddit Feed Cache/);
   assert.match(html, /https:\/\/rss\.example\/r\/selfhosted/);
   assert.match(html, /placeholder="60"/);
@@ -81,7 +81,7 @@ test('landing page: token access works and the token is never written into the H
   const t = setup({ env: { FEED_TOKEN: TOKEN } });
   const r = await t.get('/?key=' + TOKEN, { ip: '192.0.2.77' });
   assert.equal(r.status, 200);
-  assert.doesNotMatch(await r.text(), new RegExp(TOKEN));
+  assert.ok(!(await r.text()).includes(TOKEN), 'token never appears in the page');
 });
 test('landing page: honours FEED_BASE_URL in its examples', async () => {
   const t = setup({ env: { FEED_BASE_URL: 'https://feeds.example.net' } });
@@ -124,7 +124,7 @@ test('health HTML for browsers (Accept or format=html); light text check for mon
   assert.match(html, /items cached/);
   assert.match(html, /Recently requested feeds/);
   assert.match(html, /up to date/);
-  assert.match(html, new RegExp(`<style nonce="${nonceOf(byAccept)}">`));
+  assert.ok(html.includes(`<style nonce="${nonceOf(byAccept)}">`));
   assert.match((await (await t.get('/health?format=html')).text()), /Status/);
   const txt = await t.get('/health?format=text');
   assert.equal(txt.status, 200);
