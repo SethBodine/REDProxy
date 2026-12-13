@@ -143,7 +143,8 @@ function dims(w, h, maxW) {
 }
 const FIT_STYLE = 'max-width:100%;height:auto';   // readers that honour CSS shrink to their pane; the attributes cover those that do not
 const sizeAttrs = (s) => (s ? ` width="${s.w}" height="${s.h}"` : '');
-const img = (src, alt, size) => `<img src="${xml(src)}" alt="${xml(alt)}"${sizeAttrs(size)} style="${FIT_STYLE}"/>`;
+// referrerpolicy: do not send the reader's address as the Referer, which image hosts sometimes use to refuse "hotlinked" requests
+const img = (src, alt, size) => `<img src="${xml(src)}" alt="${xml(alt)}"${sizeAttrs(size)} style="${FIT_STYLE}" referrerpolicy="no-referrer"/>`;
 const imgOf = (c, alt, maxW) => img(c.url, alt, dims(c.w, c.h, maxW));
 const wrapLink = (href, inner) => (href ? `<a href="${xml(href)}">${inner}</a>` : inner);
 const videoTag = (src, type, poster, loop, size) => `<p><video controls preload="none"${poster ? ` poster="${xml(poster)}"` : ''}${sizeAttrs(size)} style="${FIT_STYLE}"${loop ? ' loop muted playsinline' : ''}><source src="${xml(src)}" type="${type}"/></video></p>`;

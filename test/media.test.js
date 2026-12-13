@@ -8,13 +8,13 @@ const desc = (xml) => xml.match(/<description><!\[CDATA\[([\s\S]*?)\]\]><\/descr
 test('YouTube link post: Reddit preview rendition within the width limit, linked to the video, with Reddit\'s dimensions', () => {
   const preview = { images: [{ source: { url: 'https://external-preview.redd.it/abc.jpg?width=1280&height=720&auto=webp&s=sig', width: 1280, height: 720 }, resolutions: [{ url: 'https://external-preview.redd.it/abc.jpg?width=108&s=small', width: 108, height: 61 }, { url: 'https://external-preview.redd.it/abc.jpg?width=640&s=mid', width: 640, height: 360 }] }] };
   const data = { is_self: false, url: 'https://youtu.be/vZKMlqAm5k8', post_hint: 'rich:video', preview };
-  assert.match(desc(post(data)), /<a href="https:\/\/youtu\.be\/vZKMlqAm5k8"><img src="https:\/\/external-preview\.redd\.it\/abc\.jpg\?width=640&amp;s=mid" alt="T" width="640" height="360" style="max-width:100%;height:auto"\/><\/a>/);
+  assert.match(desc(post(data)), /<a href="https:\/\/youtu\.be\/vZKMlqAm5k8"><img src="https:\/\/external-preview\.redd\.it\/abc\.jpg\?width=640&amp;s=mid" alt="T" width="640" height="360" style="max-width:100%;height:auto" referrerpolicy="no-referrer"\/><\/a>/);
   assert.match(desc(postWith(data, { imageMaxWidth: 0 })), /width=1280&amp;height=720&amp;auto=webp&amp;s=sig" alt="T" width="1280" height="720"/);
 });
 
 test('direct i.redd.it image without Reddit size data: plain image that can still shrink to the pane', () => {
   const xml = post({ is_self: false, post_hint: 'image', url: 'https://i.redd.it/smmx6wed157i1.jpeg' });
-  assert.match(desc(xml), /<p><img src="https:\/\/i\.redd\.it\/smmx6wed157i1\.jpeg" alt="T" style="max-width:100%;height:auto"\/><\/p>/);
+  assert.match(desc(xml), /<p><img src="https:\/\/i\.redd\.it\/smmx6wed157i1\.jpeg" alt="T" style="max-width:100%;height:auto" referrerpolicy="no-referrer"\/><\/p>/);
 });
 
 test('gallery: Reddit signed URLs (the slug-style cf.preview.redd.it form), sizes from Reddit, captions, bad entries skipped', () => {
@@ -75,7 +75,7 @@ test('crossposts use the parent post media', () => {
 const postWith = (data, opts) => toRss({ data: { children: [{ kind: 't3', data: { name: 't3_x', title: 'T', author: 'a', permalink: '/r/x/comments/x/', created_utc: 1700000000, ...data } }] } }, 'L', 'https://s.example/f', '', opts);
 
 test('open policy: images, video and link previews from ANY public https host are embedded (imgur, redgifs...)', () => {
-  assert.match(desc(post({ post_hint: 'image', url: 'https://i.imgur.com/abc.jpg' })), /<img src="https:\/\/i\.imgur\.com\/abc\.jpg" alt="T" style="max-width:100%;height:auto"\/>/);
+  assert.match(desc(post({ post_hint: 'image', url: 'https://i.imgur.com/abc.jpg' })), /<img src="https:\/\/i\.imgur\.com\/abc\.jpg" alt="T" style="max-width:100%;height:auto" referrerpolicy="no-referrer"\/>/);
   assert.match(desc(post({ url: 'https://media.redgifs.com/CleverName.mp4' })), /<video controls preload="none" style="max-width:100%;height:auto"><source src="https:\/\/media\.redgifs\.com\/CleverName\.mp4" type="video\/mp4"\/>/);
   assert.match(desc(post({ url: 'https://cdn.example.org/clip.webm' })), /type="video\/webm"/);
   assert.match(desc(post({ url: 'https://i.imgur.com/xyz.gifv' })), /<video controls[^>]*loop muted playsinline[^>]*><source src="https:\/\/i\.imgur\.com\/xyz\.mp4"/);
@@ -180,4 +180,10 @@ test('GIF mp4 variant and oembed thumbnails carry Reddit sizes, scaled to the li
   assert.match(desc(post(gif)), /<video controls preload="none" poster="[^"]*" width="640" height="320" style="[^"]*" loop muted playsinline>/);
   const rg = { is_self: false, url: 'https://www.redgifs.com/watch/x', media: { oembed: { thumbnail_url: 'https://media.redgifs.com/x-poster.jpg', thumbnail_width: 1280, thumbnail_height: 720 } } };
   assert.match(desc(post(rg)), /<img src="https:\/\/media\.redgifs\.com\/x-poster\.jpg" alt="T" width="640" height="360"/);
+});
+
+test('every embedded image tells the browser not to send the reader as the Referer', () => {
+  const imgs = desc(post({ is_gallery: true, gallery_data: { items: [{ media_id: 'abc123' }, { media_id: 'def456' }] }, media_metadata: { abc123: { status: 'valid', m: 'image/jpg', s: { u: 'https://preview.redd.it/abc123.jpg?s=1', x: 640, y: 480 } }, def456: { status: 'valid', m: 'image/jpg', s: { u: 'https://preview.redd.it/def456.jpg?s=2', x: 640, y: 480 } } } })).match(/<img [^>]*>/g);
+  assert.equal(imgs.length, 2);
+  for (const tag of imgs) assert.match(tag, /referrerpolicy="no-referrer"/);
 });

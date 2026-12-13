@@ -152,7 +152,21 @@ Posts include their media inline. Pictures use **Reddit's own signed image URLs 
 
 - `IMAGE_MAX_WIDTH` — widest picture to embed, in pixels. Default `640`. `1080` matches Reddit's own website; `0` means original size (the full file at its real dimensions, which can be several thousand pixels wide). A picture with no size smaller than the limit uses its smallest file and is held to the limit by its `width`/`height` attributes. Plain Text variable; clear the cache afterwards (feeds already cached keep the size they were built with until they refresh).
 
-If an image shows as a black box saying *"If you are looking for an image, it was probably deleted"*, that is a placeholder served for a URL Reddit refuses to serve to that request. Earlier versions of this project built plain `i.redd.it/<id>.jpg` addresses for galleries, which can trigger it; the signed addresses Reddit supplies are now used instead, and the constructed form only as a last resort when Reddit supplies none.
+**Troubleshooting: images show a black box saying "If you are looking for an image, it was probably deleted."** That is a generic "removed image" placeholder. This Worker only writes image *addresses* into the feed; it never fetches or generates pictures, so the placeholder comes from somewhere between your reader and the image host: either the host refusing the request, or your reader's own image cache/proxy (many readers fetch and store images from their own servers). To find out which, run the included check against your feed:
+
+```
+scripts/check-images.sh "https://rss.example.com/feed?s=https://www.reddit.com/r/NAME/"
+```
+
+It prints, for the first few images, the HTTP status, content type and size with no Referer and with a foreign Referer. A real photo is usually tens of kilobytes or more; the placeholder is a small file.
+
+| What you see | What it means |
+|---|---|
+| Real photo both times | The host serves these URLs fine to a plain client. The placeholder is coming from your reader's own image proxy or cache (often its servers are the ones being refused). Look for a reader setting to load images directly, or try another reader. |
+| Photo with no Referer, placeholder or 403 with one | The host refuses "hotlinked" requests. Images carry `referrerpolicy="no-referrer"`, which helps in readers that honour it. |
+| Placeholder or 403 both times | The host refuses anonymous requests for these URLs (for example some NSFW images). No feed-side setting changes this. |
+
+Earlier versions built plain `i.redd.it/<id>.jpg` addresses for galleries; the signed addresses Reddit supplies are now used instead, and the constructed form only when Reddit supplies none.
 
 | Post type | What the feed contains |
 |---|---|
