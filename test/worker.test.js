@@ -356,8 +356,11 @@ test('root path /?s=<url> works like /feed?s=<url>; bare / explains usage', asyn
   assert.equal(r.status, 200);
   assert.match(t.listingCalls()[0], /\/r\/tessafowler\/new\.json/);
   const bare = await t.get('/');
-  assert.equal(bare.status, 400);
-  assert.match(await bare.text(), /Accepted forms/);
+  assert.equal(bare.status, 200);                                   // bare / is now the landing page
+  assert.match(bare.headers.get('content-type'), /text\/html/);
+  const noSource = await t.get('/feed');
+  assert.equal(noSource.status, 400);
+  assert.match(await noSource.text(), /Accepted forms/);
 });
 
 test('atom:link rel=self echoes the exact requested URL (validator-friendly), never the token, and is not cached', async () => {

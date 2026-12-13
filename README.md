@@ -81,7 +81,8 @@ Configure these under **Worker → Settings → Runtime variables and secrets** 
 - `CACHE_MAX_AGE_SECONDS` — cached feeds expire after this, default `86400` (24 h).
 - `REDDIT_MAX_CALLS_PER_MINUTE` — default 20; set below the limit Reddit granted your app. `REDDIT_MAX_CALLS_PER_DAY` — default 10,000.
 - `MEDIA_BLOCKED_HOSTS` — hostnames you never want embedded, comma/space separated, e.g. `tracker.example, ads.example`. A name also blocks its subdomains (`cdn.tracker.example`). Not sensitive, so a plain Text variable is fine. Blocked hosts remain as ordinary links; they are just not loaded inline. Invalid entries are skipped and the rest still apply. Default: empty.
-- `INCLUDE_NSFW_MEDIA` — `true` to embed images/video for NSFW or spoiler posts. Default off: those posts show a short "media hidden" note instead.
+- `ITEM_TEXT_MAX_CHARS` — how much of each post or comment's text goes in the feed. Default `4096`; `0` means titles and media only; maximum `40000`. Longer text is cut with an ellipsis and a note pointing to Reddit.
+- `INCLUDE_NSFW_MEDIA` — `true` to embed images/video for NSFW or spoiler posts. Default off: those posts show a short note instead ("Media hidden: this post is marked NSFW. Open it on Reddit to view."). Posts with no media, such as plain text posts, get no note and keep their text. If you set this and still see the note, check that it is under **Runtime** variables (the status page shows "NSFW media: shown"), then clear the cache, because the note is stored in cached feeds.
 - `SNAPSHOT_KEEP` (default 10 per feed) and `SNAPSHOT_RETENTION_DAYS` (default 30) — capture retention.
 
 If you do want to change a tunable, add it in the dashboard as **Text**. `wrangler.toml` sets `keep_vars = true`, so deploys do not remove dashboard-set variables.
@@ -134,14 +135,14 @@ Generate tokens with `openssl rand -hex 24`. Or from a terminal: `npx wrangler s
 
 **8. Check the cron trigger.** Worker → **Settings → Trigger Events** should show `17 */6 * * *` (from `wrangler.toml`). It runs the cleanup that expires old cache rows and captures.
 
-**9. Test** from an allowlisted IP:
+**9. Test** from an allowlisted IP. Open the Worker's address in a browser: the home page should load, and the **Status** link should show a green "All systems healthy" banner (or a short list of what needs attention). From a terminal:
 
 ```
-curl -i "https://rss.example.com/health"
+curl -i "https://rss.example.com/health?format=text"     # prints: ok
 curl -i "https://rss.example.com/feed?s=https://www.reddit.com/r/selfhosted"
 ```
 
-The second response should be `200`, `application/rss+xml`, with `X-Feed-Cache: MISS`; repeating it should say `HIT`.
+The feed response should be `200`, `application/rss+xml`, with `X-Feed-Cache: MISS`; repeating it should say `HIT`.
 
 For local development, copy `.env.example` to `.dev.vars` (git-ignored) and use throwaway values; never put production secrets in a shared or public place.
 
@@ -162,7 +163,26 @@ Posts include their media inline; **nothing is resized** (the reader scales it, 
 
 Because embedded media is fetched by *your reader* directly from the host, an open policy lets any host that appears in a post see your reader's request. If that matters, add the hosts you distrust to `MEDIA_BLOCKED_HOSTS`. Changing the blocklist affects feeds as they re-render, so clear the cache (see "Clearing caches") for it to apply immediately.
 
-NSFW and spoiler media are hidden unless `INCLUDE_NSFW_MEDIA=true`. Whether a reader displays `<video>` depends on the reader; most show images, and some strip video tags, in which case use the "Open on Reddit" link. Feeds cached before upgrading gain media when they next refresh (within the freshness window), or immediately after you clear the cache.
+NSFW and spoiler media are hidden unless `INCLUDE_NSFW_MEDIA=true` (only when the post actually has media; text-only posts are unaffected). Whether a reader displays `<video>` depends on the reader; most show images, and some strip video tags, in which case use the "Open on Reddit" link. Feeds cached before upgrading gain media when they next refresh (within the freshness window), or immediately after you clear the cache.
+
+## Home page and status page
+
+Both pages need the same access as feeds (allowed IP, or `key=` if you enabled `FEED_TOKEN`).
+
+**Home page (`/`)** explains what the service does and builds a feed link for you: paste a Reddit address, optionally set the item count and refresh interval, and copy the result. It also lists the supported address types and the settings that matter (refresh window, text limit).
+
+**Status page (`/health`)** shows:
+
+- overall state: healthy, working with warnings, or a problem;
+- feeds registered, feeds with content, items cached, cache size;
+- Reddit calls used in the last minute and last 24 hours against your limits;
+- how many cached feeds are older than the refresh window, refreshing, backing off or failing;
+- the 25 most recently requested feeds with item count, size, age and state (including the last error);
+- database connection and **schema check**: if a migration was not applied it names the missing table and columns and returns `503`;
+- configuration, and **whether each secret is set** (never the values or your IP list);
+- the address Cloudflare sees for you, to debug IPv4/IPv6 allowlist mismatches.
+
+Browsers get the page; scripts get JSON. Use `?format=json`, `?format=html` or `?format=text` to force one. `?format=text` is a light database ping that returns `ok` (or `503`), suited to uptime monitors; the full page counts every cached feed, so avoid polling it every few seconds. The page is self-contained (no external requests) and follows your light or dark setting.
 
 ## Headers reflected from Reddit
 
@@ -213,7 +233,7 @@ DELETE FROM feed_cache WHERE web_url = 'https://www.reddit.com/r/selfhosted/new/
 
 ## Access-control behaviour
 
-- Feed routes and `/health` require an allowed client IP, or a valid `key=` matching `FEED_TOKEN` if you enabled it. `/ingest` and `/sources` ignore IPs and require `Authorization: Bearer <INGEST_TOKEN>`; they fail closed when the secret is unset or short. Tokens are compared in constant time and are never stored in cached feed bodies.
+- Feed routes, the home page and `/health` require an allowed client IP, or a valid `key=` matching `FEED_TOKEN` if you enabled it. `/ingest` and `/sources` ignore IPs and require `Authorization: Bearer <INGEST_TOKEN>`; they fail closed when the secret is unset or short. Tokens are compared in constant time and are never stored in cached feed bodies.
 - The allowlist is fail-closed: missing, empty, malformed, or unmatched values deny access.
 - The Worker checks the Cloudflare edge-provided `CF-Connecting-IP` header. Deploy behind Cloudflare and do not expose the Worker through an untrusted proxy that can forge this header.
 - `workers_dev = false` disables the default `workers.dev` endpoint. Configure a Cloudflare-proxied custom hostname/route and keep it proxied.

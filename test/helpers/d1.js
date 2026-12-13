@@ -5,9 +5,10 @@ const { DatabaseSync } = await import('node:sqlite').catch(() => {
 });
 import { readFileSync, readdirSync } from 'node:fs';
 
-export function makeDb() {
+/** skip: migration filename prefixes to leave unapplied (to simulate a database that was not migrated). */
+export function makeDb({ skip = [] } = {}) {
   const db = new DatabaseSync(':memory:');
-  for (const f of readdirSync(new URL('../../migrations/', import.meta.url)).sort()) {
+  for (const f of readdirSync(new URL('../../migrations/', import.meta.url)).sort().filter((n) => !skip.some((k) => n.startsWith(k)))) {
     db.exec(readFileSync(new URL(`../../migrations/${f}`, import.meta.url), 'utf8'));
   }
   const stmt = (sql, args = []) => ({

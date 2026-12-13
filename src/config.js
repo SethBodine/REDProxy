@@ -32,6 +32,7 @@ export function config(env) {
     snapshotKeep: int(env.SNAPSHOT_KEEP, 10, 1, 50),
     snapshotRetentionDays,
     mediaBlockedHosts: parseHostList(env.MEDIA_BLOCKED_HOSTS),   // hostnames (and their subdomains) never embedded
+    itemTextMaxChars: int(env.ITEM_TEXT_MAX_CHARS, 4096, 0, 40000),   // 0 = titles and media only
     nsfwMedia: ['1', 'true', 'yes'].includes(String(env.INCLUDE_NSFW_MEDIA || '').toLowerCase()),   // show images/video for NSFW or spoiler posts
     userAgent: env.REDDIT_USER_AGENT || 'web:personal-feed-cache:0.2 (personal use)'
   };

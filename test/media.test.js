@@ -96,12 +96,24 @@ test('self/default thumbnails and plain text posts produce no media', () => {
   assert.doesNotMatch(desc(post({ thumbnail: 'default', url: 'https://news.example/a' })), /<img/);
 });
 
-test('NSFW and spoiler media hidden by default, shown when INCLUDE_NSFW_MEDIA is on', () => {
+test('NSFW and spoiler media hidden by default with a reader-facing note, shown when INCLUDE_NSFW_MEDIA is on', () => {
   const data = { over_18: true, post_hint: 'image', url: 'https://i.redd.it/n.jpg' };
-  assert.doesNotMatch(desc(post(data)), /<img/);
-  assert.match(desc(post(data)), /Media hidden/);
+  const hidden = desc(post(data));
+  assert.doesNotMatch(hidden, /<img/);
+  assert.match(hidden, /Media hidden: this post is marked NSFW\. Open it on Reddit to view\./);
+  assert.doesNotMatch(hidden, /INCLUDE_NSFW_MEDIA/, 'no operator instructions inside feed content');
   assert.match(desc(toRss({ data: { children: [{ kind: 't3', data: { name: 't3_n', title: 'T', permalink: '/r/x/comments/n/', ...data } }] } }, 'L', 'https://s.example/f', '', { nsfwMedia: true })), /<img src="https:\/\/i\.redd\.it\/n\.jpg"/);
-  assert.doesNotMatch(desc(post({ spoiler: true, post_hint: 'image', url: 'https://i.redd.it/s.jpg' })), /<img/);
+  const spoiler = desc(post({ spoiler: true, post_hint: 'image', url: 'https://i.redd.it/s.jpg' }));
+  assert.doesNotMatch(spoiler, /<img/);
+  assert.match(spoiler, /marked as a spoiler/);
+});
+
+test('NSFW/spoiler posts WITHOUT media get no "media hidden" note (text posts, plain links)', () => {
+  for (const data of [{ over_18: true, is_self: true, selftext: 'just words', thumbnail: 'nsfw' }, { spoiler: true, is_self: true, selftext: 'x', thumbnail: 'spoiler' }, { over_18: true, is_self: false, url: 'https://news.example/a', thumbnail: 'default' }]) {
+    const d = desc(post(data));
+    assert.doesNotMatch(d, /Media hidden/, JSON.stringify(data));
+  }
+  assert.match(desc(post({ over_18: true, is_self: true, selftext: 'just words' })), /just words/, 'text is still shown');
 });
 
 test('malformed media data never breaks the item or the feed', () => {

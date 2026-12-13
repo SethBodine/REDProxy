@@ -1,6 +1,6 @@
 {
   "name": "personal-reddit-feed-cache",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "A private-IP-allowlisted Reddit RSS cache for Cloudflare Workers",
   "license": "MIT",
   "private": false,

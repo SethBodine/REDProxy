@@ -2,6 +2,9 @@ import { ipAllowed, parseAllowlist } from './ip-allowlist.js';
 import { routeFeed, toRss, snapshotsToRss, xml, SELF_PLACEHOLDER } from './feed.js';
 import { resolveSource } from './reddit-url.js';
 import { config, refreshWindow, backoffSeconds } from './config.js';
+import { collectHealth, pingDb } from './health.js';
+import { landingPage, healthPage, htmlCsp } from './pages.js';
+import { VERSION } from './version.js';
 
 const LOCK_SECONDS = 90;
 const SELF_RE = /(<atom:link href=")[^"]*(" rel="self")/;   // first match only: the channel's own self link
@@ -12,6 +15,7 @@ let tokenCache = { token: '', expires: 0, failedUntil: 0, credentials: '' };
 class UpstreamError extends Error { constructor(status, retryAfter = 0) { super(`Reddit API returned ${status}`); this.status = status; this.retryAfter = Number(retryAfter) || 0; } }
 class BudgetError extends Error { constructor() { super('Configured Reddit API request budget reached'); } }
 
+const renderOpts = (cfg) => ({ nsfwMedia: cfg.nsfwMedia, blockedHosts: cfg.mediaBlockedHosts, maxTextChars: cfg.itemTextMaxChars });
 const now = () => Math.floor(Date.now() / 1000);
 function response(body, status, extra = {}) {
   return new Response(body, { status, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', ...SEC_HEADERS, ...extra } });
@@ -37,6 +41,13 @@ function parseUpstream(row) { try { return JSON.parse(row?.upstream_headers || '
 function effectiveModified(row) {
   const up = Date.parse(parseUpstream(row)['last-modified'] || '');
   return Number.isFinite(up) ? Math.floor(up / 1000) : Number(row.updated_at || now());
+}
+function htmlResponse(buildBody, status = 200) {
+  const nonce = crypto.randomUUID().replace(/-/g, '');
+  return new Response(buildBody(nonce), { status, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', ...SEC_HEADERS, 'Content-Security-Policy': htmlCsp(nonce) } });
+}
+function originOf(request, env) {
+  try { return new URL(env.FEED_BASE_URL || request.url).origin; } catch { return new URL(request.url).origin; }
 }
 function feedHeaders(row, cacheState) {
   const u = Number(row.updated_at || now());
@@ -128,7 +139,7 @@ async function fetchFeed(feed, env, cfg, selfUrl) {
   });
   if (r.status === 401) tokenCache.token = '';
   if (!r.ok) throw new UpstreamError(r.status, r.headers.get('Retry-After'));
-  const body = toRss(await r.json(), feed.label, selfUrl, feed.webUrl, { nsfwMedia: cfg.nsfwMedia, blockedHosts: cfg.mediaBlockedHosts });   // throws on non-listing bodies
+  const body = toRss(await r.json(), feed.label, selfUrl, feed.webUrl, renderOpts(cfg));   // throws on non-listing bodies
   return { body, upstream: pickHeaders(r.headers) };
 }
 
@@ -248,7 +259,7 @@ async function handleIngest(request, env, cfg) {
   }
   let rss;
   try {
-    rss = toRss(JSON.parse(body), feed.label, selfUrl, feed.webUrl, { nsfwMedia: cfg.nsfwMedia, blockedHosts: cfg.mediaBlockedHosts });      // Reddit listing JSON: same parser as API mode
+    rss = toRss(JSON.parse(body), feed.label, selfUrl, feed.webUrl, renderOpts(cfg));      // Reddit listing JSON: same parser as API mode
   } catch {                                                               // anything else: "page changed" items from history
     const { results } = await db.prepare('SELECT status, content_type, headers_json, body_hash, body, fetched_at FROM snapshots WHERE feed_key=?1 ORDER BY fetched_at DESC, id DESC LIMIT ?2').bind(feed.key, cfg.snapshotKeep).all();
     rss = snapshotsToRss(results, feed.label, selfUrl, feed.webUrl);
@@ -295,10 +306,22 @@ async function handlePurge(request, env, url) {
 }
 
 // ---------- Entry points ----------
-function authorised(request, url, env) {
-  if (ipAllowed(request.headers.get('CF-Connecting-IP'), parseAllowlist(env.ALLOWED_IPS))) return true;
+/** How this request is allowed in: 'IP allowlist', 'access token (key=)', or '' (refused). */
+function authVia(request, url, env) {
+  if (ipAllowed(request.headers.get('CF-Connecting-IP'), parseAllowlist(env.ALLOWED_IPS))) return 'IP allowlist';
   const t = env.FEED_TOKEN;   // optional alternative for cloud readers whose IPs you cannot allowlist
-  return Boolean(t && String(t).length >= 24 && safeEqual(url.searchParams.get('key'), t));
+  return t && String(t).length >= 24 && safeEqual(url.searchParams.get('key'), t) ? 'access token (key=)' : '';
+}
+async function handleHealth(request, env, cfg, url, via) {
+  const format = (url.searchParams.get('format') || '').toLowerCase();
+  if (format === 'text') {                       // light check for uptime monitors: a database ping only
+    const ok = await pingDb(env.FEEDS_DB);
+    return response(ok ? 'ok' : 'database unreachable', ok ? 200 : 503);
+  }
+  const html = format === 'html' || (format !== 'json' && (request.headers.get('Accept') || '').includes('text/html'));
+  const h = await collectHealth(env, cfg, { ip: request.headers.get('CF-Connecting-IP') || null, via });
+  const status = h.status === 'error' ? 503 : 200;
+  return html ? htmlResponse((nonce) => healthPage(h, nonce), status) : json(h, status);
 }
 const USAGE = `Unsupported or invalid feed path.
 
@@ -310,7 +333,7 @@ Accepted forms:
   /feed?s=https://www.reddit.com/search?q=TERM   search
   /r/NAME, /u/NAME, /search?q=TERM               shortcuts for the same thing
 Optional: &limit=1-100  &t=hour|day|week|month|year|all  &refresh=MINUTES`;
-const ALLOWED_QUERY = new Set(['q', 'sort', 'limit', 't', 's', 'refresh', 'key']);
+const ALLOWED_QUERY = new Set(['q', 'sort', 'limit', 't', 's', 'refresh', 'key', 'format']);
 
 export default {
   async fetch(request, env, ctx) {
@@ -324,17 +347,20 @@ export default {
     if (url.pathname === '/admin/purge') return handlePurge(request, env, url).catch(() => response('Purge failed', 500));
     if (url.pathname === '/sources') return handleSources(request, env, cfg).catch(() => response('Unavailable', 503));
 
-    if (!authorised(request, url, env)) return response('Forbidden', 403);
+    const via = authVia(request, url, env);
+    if (!via) return response('Forbidden', 403);
     if (request.method !== 'GET') return response('Method not allowed', 405, { Allow: 'GET' });
     if (url.pathname.length > 800 || [...url.searchParams.keys()].length > 10) return response('Request URI too long', 414);
     if ([...url.searchParams.keys()].some((n) => !ALLOWED_QUERY.has(n))) return response('Unsupported query parameter', 400);
     for (const n of ALLOWED_QUERY) if (url.searchParams.getAll(n).length > 1) return response('Duplicate query parameter', 400);
-    if (url.pathname === '/health') return response('ok', 200);
+    if (url.pathname === '/health') return handleHealth(request, env, cfg, url, via).catch(() => response('Health check failed', 500));
 
     let feed = null;
     let source = null;
-    if (['/feed', ''].includes(url.pathname.replace(/\/+$/, ''))) {   // /feed?s=...  or  /?s=...
+    const path = url.pathname.replace(/\/+$/, '');
+    if (path === '/feed' || path === '') {   // /feed?s=...  or  /?s=...
       source = url.searchParams.get('s');
+      if (!source && path === '') return htmlResponse((nonce) => landingPage({ origin: originOf(request, env), version: VERSION, cfg }, nonce));
       if (!source) return response(`Missing s= parameter.\n\n${USAGE}`, 400);
     } else if (url.pathname.startsWith('/s=')) {           // https://host/s=https://reddit.com/u/example
       try { source = decodeURIComponent(url.pathname.slice(3)); } catch { return response('Bad URL encoding', 400); }

@@ -12,7 +12,7 @@ const cdata = (html) => `<![CDATA[${html.replace(/\]\]>/g, ']]]]><![CDATA[>')}]]
 /** Cached bodies carry this instead of a URL; the Worker swaps in the exact URL each reader requested. */
 export const SELF_PLACEHOLDER = 'https://self.invalid/__feed_self__';
 
-const MAX_ITEM_TEXT = 20000;        // chars of post/comment text per item
+export const DEFAULT_TEXT_CHARS = 4096;   // chars of post/comment text per item; override with ITEM_TEXT_MAX_CHARS
 const MAX_FEED_BYTES = 900 * 1024;  // stay well under D1's 2 MB row limit
 
 // ---------- Routing: map a request onto fixed Reddit API paths only ----------
@@ -123,12 +123,10 @@ const img = (src, alt) => `<img src="${xml(src)}" alt="${xml(alt)}"/>`;   // no 
 const wrapLink = (href, inner) => (href ? `<a href="${xml(href)}">${inner}</a>` : inner);
 const videoTag = (src, type, poster, loop) => `<p><video controls preload="none"${poster ? ` poster="${xml(poster)}"` : ''}${loop ? ' loop muted playsinline' : ''}><source src="${xml(src)}" type="${type}"/></video></p>`;
 
-function renderMedia(post, title, opts = {}) {
+/** Builds the media HTML for a post (empty string when the post has none). */
+function buildMedia(post, title, opts = {}) {
   const d = mediaSource(post);
   const mu = (v) => mediaUrl(v, opts.blockedHosts || []);
-  if ((post.over_18 || d.over_18 || post.spoiler || d.spoiler) && !opts.nsfwMedia) {
-    return '<p><small>Media hidden (NSFW or spoiler). Set INCLUDE_NSFW_MEDIA=true to show it.</small></p>';
-  }
   const preview = d.preview?.images?.[0];
   const previewSrc = mu(preview?.source?.url);   // source = full size; we never pick a smaller rendition
   const target = !post.is_self && !post.body ? httpUrl(d.url || post.url) : '';
@@ -183,14 +181,32 @@ function renderMedia(post, title, opts = {}) {
   return '';
 }
 
+/**
+ * NSFW/spoiler posts: hide the media, but ONLY when there is media to hide (text-only posts get no note),
+ * and say why in plain reader-facing words. The operator switch is INCLUDE_NSFW_MEDIA (see the status page).
+ */
+function renderMedia(post, title, opts = {}) {
+  const d = mediaSource(post);
+  const html = buildMedia(post, title, opts);
+  if (!html) return '';
+  const nsfw = post.over_18 || d.over_18;
+  const spoiler = post.spoiler || d.spoiler;
+  if ((nsfw || spoiler) && !opts.nsfwMedia) return `<p><small>Media hidden: this post is marked ${nsfw ? 'NSFW' : 'as a spoiler'}. Open it on Reddit to view.</small></p>`;
+  return html;
+}
+
 function renderItem(d, opts = {}) {
   const permalink = typeof d.permalink === 'string' && d.permalink.startsWith('/') ? `https://www.reddit.com${d.permalink}` : '';
   const title = clean(d.title || (d.body ? `Comment by ${d.author || '[deleted]'}` : 'Reddit item')).slice(0, 300);
-  const text = clean(d.selftext || d.body || '').slice(0, MAX_ITEM_TEXT);
+  const fullText = clean(d.selftext || d.body || '');
+  const maxText = Number.isFinite(opts.maxTextChars) ? Math.max(0, opts.maxTextChars) : DEFAULT_TEXT_CHARS;
+  const truncated = fullText.length > maxText;
+  const text = truncated ? `${clean(fullText.slice(0, maxText)).trimEnd()}\u2026` : fullText;   // clean() drops a surrogate pair cut in half
   const external = !d.is_self && !d.body ? httpUrl(d.url) : '';
   const guid = d.name || permalink || `${d.id || title}`;
   const parts = [];
-  if (text) parts.push(`<p>${xml(text).replace(/\n/g, '<br/>')}</p>`);
+  if (maxText > 0 && text) parts.push(`<p>${xml(text).replace(/\n/g, '<br/>')}</p>`);
+  if (truncated && maxText > 0) parts.push(`<p><small>Text shortened to ${maxText} characters. Read the rest on Reddit.</small></p>`);
   try { const media = renderMedia(d, title, opts); if (media) parts.push(media); } catch { /* media is optional: never break the item */ }
   if (external && external !== permalink) parts.push(`<p><a href="${xml(external)}">Linked content</a></p>`);
   if (permalink) parts.push(`<p><a href="${xml(permalink)}">Open on Reddit</a></p>`);
