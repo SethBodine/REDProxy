@@ -5,6 +5,7 @@ import { config, refreshWindow, backoffSeconds } from './config.js';
 import { collectHealth, pingDb } from './health.js';
 import { landingPage, healthPage, htmlCsp } from './pages.js';
 import { VERSION } from './version.js';
+import { FAILURES, STATUS_TEXT, feedKind, classifyUpstream, classifyError, encodeFailure, decodeFailure, describeFailure } from './errors.js';
 
 const LOCK_SECONDS = 90;
 const SELF_RE = /(<atom:link href=")[^"]*(" rel="self")/;   // first match only: the channel's own self link
@@ -12,7 +13,7 @@ const MAX_INGEST_BODY = 1_000_000;
 const SEC_HEADERS = { 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY', 'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'; base-uri 'none'" };
 let tokenCache = { token: '', expires: 0, failedUntil: 0, credentials: '' };
 
-class UpstreamError extends Error { constructor(status, retryAfter = 0) { super(`Reddit API returned ${status}`); this.status = status; this.retryAfter = Number(retryAfter) || 0; } }
+class UpstreamError extends Error { constructor(status, retryAfter = 0, failure = null) { super(`Reddit API returned ${status}`); this.failure = failure; this.status = status; this.retryAfter = Number(retryAfter) || 0; } }
 class BudgetError extends Error { constructor() { super('Configured Reddit API request budget reached'); } }
 
 const renderOpts = (cfg) => ({ nsfwMedia: cfg.nsfwMedia, blockedHosts: cfg.mediaBlockedHosts, maxTextChars: cfg.itemTextMaxChars, imageMaxWidth: cfg.imageMaxWidth });
@@ -58,6 +59,8 @@ function feedHeaders(row, cacheState) {
     'X-Feed-Fetched-At': new Date(u * 1000).toUTCString(),
     ...SEC_HEADERS, 'Strict-Transport-Security': 'max-age=31536000; includeSubDomains'
   };
+  const upstreamError = Number(row.fail_count) > 0 ? decodeFailure(row.last_error) : null;
+  if (upstreamError) h['X-Feed-Upstream-Error'] = upstreamError.code;   // content is served from cache, but Reddit is currently refusing this feed
   if (row.etag) h.ETag = row.etag;   // ETag of OUR rendered feed: the body is transformed, so Reddit's ETag is not valid for it
   for (const [k, v] of Object.entries(parseUpstream(row))) {   // reflect what Reddit sent, clearly labelled
     if (REFLECT_HEADERS.test(k)) h[`X-Upstream-${k.replace(/(^|-)([a-z])/g, (_, d, c) => d + c.toUpperCase())}`] = headerSafe(v);
@@ -138,7 +141,10 @@ async function fetchFeed(feed, env, cfg, selfUrl) {
     headers: { Authorization: `Bearer ${token}`, 'User-Agent': cfg.userAgent, Accept: 'application/json' }
   });
   if (r.status === 401) tokenCache.token = '';
-  if (!r.ok) throw new UpstreamError(r.status, r.headers.get('Retry-After'));
+  if (!r.ok) {   // includes redirects (redirect: 'manual'). Read Reddit's explanation (e.g. reason: "banned") so we can pass it on.
+    const text = (await r.text().catch(() => '')).slice(0, 4096);
+    throw new UpstreamError(r.status, r.headers.get('Retry-After'), classifyUpstream({ status: r.status, body: text, location: r.headers.get('Location') || '' }, feedKind(feed.path)));
+  }
   const body = toRss(await r.json(), feed.label, selfUrl, feed.webUrl, renderOpts(cfg));   // throws on non-listing bodies
   return { body, upstream: pickHeaders(r.headers) };
 }
@@ -165,6 +171,18 @@ async function reserveApiCall(db, cfg) {
     (SELECT COUNT(*) FROM api_call_budget WHERE called_at > ?4) < ?5`).bind(ts, ts - 60, cfg.perMinute, ts - 86400, cfg.perDay).run();
   if (!r.meta?.changes) throw new BudgetError();
 }
+/** A user feed that 404s may be a suspended account: Reddit sometimes says so on the profile endpoint. Costs one call, once per backoff. */
+async function refineMissingUser(db, feed, env, cfg, failure) {
+  const m = feed.path.match(/^\/user\/([A-Za-z0-9_-]{1,50})\//);
+  if (!m) return failure;
+  try {
+    await reserveApiCall(db, cfg);
+    const token = await redditToken(env, cfg);
+    const r = await fetch(`https://oauth.reddit.com/user/${m[1]}/about.json?raw_json=1`, { redirect: 'manual', signal: AbortSignal.timeout(10000), headers: { Authorization: `Bearer ${token}`, 'User-Agent': cfg.userAgent, Accept: 'application/json' } });
+    if (r.ok && (await r.json())?.data?.is_suspended === true) return { code: 'suspended', status: 404, detail: 'profile says is_suspended' };
+  } catch { /* keep the original answer */ }
+  return failure;
+}
 async function refresh(db, feed, env, cfg, selfUrl, window) {
   const ts = now();
   if (!await claimRefresh(db, feed.key, ts, window)) return false;
@@ -175,24 +193,39 @@ async function refresh(db, feed, env, cfg, selfUrl, window) {
       .bind(body, now(), feed.key, JSON.stringify(upstream), await etagOf(body)).run();
     return true;
   } catch (e) {
-    if (e instanceof BudgetError) {   // our own limiter, not the feed's fault: retry in a minute, no penalty
-      await db.prepare(`UPDATE feed_cache SET refresh_lock_until=0, next_attempt_at=?1, last_error=?2 WHERE feed_key=?3`).bind(now() + 60, e.message, feed.key).run();
+    let failure = e instanceof UpstreamError && e.failure ? e.failure : e instanceof BudgetError ? { code: 'budget', status: 0, detail: '' } : classifyError(e);
+    if (failure.code === 'not_found' && e instanceof UpstreamError && e.status === 404 && feedKind(feed.path) === 'user') failure = await refineMissingUser(db, feed, env, cfg, failure);
+    if (failure.code === 'budget') {   // our own limiter, not the feed's fault: retry in a minute, no penalty
+      await db.prepare(`UPDATE feed_cache SET refresh_lock_until=0, next_attempt_at=?1, last_error=?2 WHERE feed_key=?3`).bind(now() + 60, encodeFailure(failure), feed.key).run();
     } else {
       const row = await db.prepare('SELECT fail_count FROM feed_cache WHERE feed_key=?1').bind(feed.key).first();
       const fails = Number(row?.fail_count || 0) + 1;
       await db.prepare(`UPDATE feed_cache SET refresh_lock_until=0, fail_count=?1, next_attempt_at=?2, last_error=?3 WHERE feed_key=?4`)
-        .bind(fails, now() + backoffSeconds(fails, e?.retryAfter), String(e?.message || 'Upstream failure').slice(0, 160), feed.key).run();
+        .bind(fails, now() + backoffSeconds(fails, e?.retryAfter, FAILURES[failure.code]?.floor), encodeFailure(failure), feed.key).run();
     }
     throw e;
   }
 }
 
 // ---------- Feed serving ----------
+const fmtWait = (s) => (s >= 7200 ? `${Math.round(s / 3600)} hours` : s >= 120 ? `${Math.round(s / 60)} minutes` : `${s} seconds`);
+/** A plain-text answer that says WHY the feed is unavailable, with a status code that fits and machine-readable headers. */
+function failureResponse(row, feed, ts) {
+  const f = decodeFailure(row?.last_error);
+  if (!f) return null;
+  const d = describeFailure(f, feedKind(feed.path));
+  const next = Number(row.next_attempt_at || 0);
+  const wait = Math.max(30, next > ts ? next - ts : 900);
+  const lines = [`${d.http} ${STATUS_TEXT[d.http] || 'Error'}: ${d.message}`, ''];
+  if (f.status) lines.push(`Reddit reported: HTTP ${f.status}${f.detail ? ` (${f.detail})` : ''}`);
+  lines.push(`Reason code: ${f.code}`, `Next check in about ${fmtWait(wait)}.`);
+  return response(lines.join('\n'), d.http, { 'X-Feed-Error': f.code, ...(f.status ? { 'X-Feed-Error-Upstream': String(f.status) } : {}), 'Retry-After': String(wait) });
+}
 async function serveFeed(feed, request, env, ctx, cfg, window) {
   const db = env.FEEDS_DB;
   const ts = now();
   try { await touch(db, feed, ts); } catch { return response('Cache unavailable', 503); }
-  const read = () => db.prepare('SELECT body, updated_at, next_attempt_at, upstream_headers, etag FROM feed_cache WHERE feed_key=?1').bind(feed.key).first();
+  const read = () => db.prepare('SELECT body, updated_at, next_attempt_at, upstream_headers, etag, last_error, fail_count FROM feed_cache WHERE feed_key=?1').bind(feed.key).first();
   let row;
   try { row = await read(); } catch { return response('Cache unavailable', 503); }
   const age = row?.body ? ts - Number(row.updated_at) : Infinity;
@@ -201,7 +234,7 @@ async function serveFeed(feed, request, env, ctx, cfg, window) {
 
   if (cfg.mode === 'snapshot') {   // no outbound Reddit calls: only serve what /ingest captured
     if (age < cfg.maxAge) return feedResponse(request, env, row, 'STALE');
-    return response('No snapshot captured yet for this feed', 404, { 'Retry-After': '900' });
+    return failureResponse(row, feed, ts) || response('No snapshot captured yet for this feed', 404, { 'Retry-After': '900' });
   }
 
   const selfUrl = SELF_PLACEHOLDER;
@@ -209,14 +242,15 @@ async function serveFeed(feed, request, env, ctx, cfg, window) {
     ctx.waitUntil(refresh(db, feed, env, cfg, selfUrl, window).catch(() => {}));
     return feedResponse(request, env, row, 'STALE');
   }
-  if (row && Number(row.next_attempt_at) > ts) return response('Upstream feed unavailable (backing off)', 502, { 'Retry-After': String(Number(row.next_attempt_at) - ts) });
+  if (row && Number(row.next_attempt_at) > ts) return failureResponse(row, feed, ts) || response('Upstream feed unavailable (backing off)', 502, { 'Retry-After': String(Number(row.next_attempt_at) - ts) });
   try {
     await refresh(db, feed, env, cfg, selfUrl, window);
     row = await read();
     if (row?.body && ts - Number(row.updated_at) < cfg.maxAge) return feedResponse(request, env, row, 'MISS');
     return response('Feed is being refreshed, retry shortly', 503, { 'Retry-After': '30' });
   } catch {
-    return response('Upstream feed unavailable', 502, { 'Retry-After': '300' });
+    const failed = await read().catch(() => null);
+    return failureResponse(failed, feed, now()) || response('Upstream feed unavailable', 502, { 'Retry-After': '300' });
   }
 }
 
@@ -245,8 +279,12 @@ async function handleIngest(request, env, cfg) {
     return json({ result: 'not_modified' });
   }
   if (status < 200 || status >= 300) {   // record the failure, keep serving the last good feed
-    await db.prepare(`UPDATE feed_cache SET last_error=?1, fail_count=fail_count+1 WHERE feed_key=?2`).bind(`ingest HTTP ${status}`, feed.key).run();
-    return json({ result: 'error_recorded', status }, 202);
+    const failure = classifyUpstream({ status, body: body.slice(0, 4096) }, feedKind(feed.path));
+    const prev = await db.prepare('SELECT fail_count FROM feed_cache WHERE feed_key=?1').bind(feed.key).first();
+    const fails = Number(prev?.fail_count || 0) + 1;
+    await db.prepare(`UPDATE feed_cache SET last_error=?1, fail_count=?2, next_attempt_at=?3 WHERE feed_key=?4`)
+      .bind(encodeFailure(failure), fails, ts + backoffSeconds(fails, Number(headers['retry-after']), FAILURES[failure.code]?.floor), feed.key).run();
+    return json({ result: 'error_recorded', status, reason: failure.code }, 202);
   }
 
   const hash = await sha256(body);
@@ -271,7 +309,7 @@ async function handleIngest(request, env, cfg) {
 async function handleSources(request, env, cfg) {
   if (request.method !== 'GET') return response('Method not allowed', 405, { Allow: 'GET' });
   if (!bearerOk(request, env.INGEST_TOKEN)) return response('Forbidden', 403);
-  const { results } = await env.FEEDS_DB.prepare(`SELECT web_url, updated_at, last_requested_at, fail_count FROM feed_cache WHERE web_url IS NOT NULL AND last_requested_at > ?1 ORDER BY updated_at ASC LIMIT 1000`).bind(now() - cfg.maxAge).all();
+  const { results } = await env.FEEDS_DB.prepare(`SELECT web_url, updated_at, last_requested_at, fail_count, next_attempt_at FROM feed_cache WHERE web_url IS NOT NULL AND last_requested_at > ?1 ORDER BY updated_at ASC LIMIT 1000`).bind(now() - cfg.maxAge).all();
   return json({ sources: results });
 }
 

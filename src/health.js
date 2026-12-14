@@ -1,5 +1,6 @@
 import { parseAllowlist } from './ip-allowlist.js';
 import { VERSION } from './version.js';
+import { decodeFailure, feedKind } from './errors.js';
 
 // Every table/column the current code needs. A missing one means a migration has not been applied.
 const REQUIRED = {
@@ -65,9 +66,14 @@ export async function collectHealth(env, cfg, viewer = {}) {
     db.prepare(`SELECT COUNT(*) AS captures, COUNT(DISTINCT feed_key) AS feeds, COALESCE(SUM(LENGTH(CAST(body AS BLOB))), 0) AS bytes, MAX(fetched_at) AS newest FROM snapshots`).first());
 
   out.recent = await section('recent', async () => {
-    const { results } = await db.prepare(`SELECT label, web_url AS webUrl, updated_at AS updatedAt, last_requested_at AS lastRequestedAt, fail_count AS failCount, next_attempt_at AS nextAttemptAt, last_error AS lastError,
+    const { results } = await db.prepare(`SELECT label, path, web_url AS webUrl, updated_at AS updatedAt, last_requested_at AS lastRequestedAt, fail_count AS failCount, next_attempt_at AS nextAttemptAt, last_error AS lastError,
         ${ITEMS} AS items, LENGTH(CAST(body AS BLOB)) AS bytes
       FROM feed_cache WHERE web_url IS NOT NULL ORDER BY last_requested_at DESC LIMIT 25`).all();
+    return results.map((r) => ({ ...r, kind: feedKind(r.path), failure: r.failCount > 0 ? decodeFailure(r.lastError) : null }));
+  });
+
+  out.failures = await section('failures', async () => {   // why feeds are failing, grouped by reason code
+    const { results } = await db.prepare(`SELECT CASE WHEN instr(last_error, '|') > 0 THEN substr(last_error, 1, instr(last_error, '|') - 1) ELSE 'other' END AS code, COUNT(*) AS feeds FROM feed_cache WHERE fail_count > 0 GROUP BY code ORDER BY feeds DESC`).all();
     return results;
   });
 

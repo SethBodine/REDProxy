@@ -50,7 +50,7 @@ Cloudflare has two sections with almost the same name. The rule that does not de
 | **Preview settings** | Worker → Settings → **Preview settings** (if shown) | Variables, secrets and bindings used only by preview builds of non-production branches | **Leave unset**; this project disables preview deployments (see build settings) |
 | `wrangler.toml` (in the repo) | the file | Worker name, D1 database ID, cron schedule, `keep_vars` | Nothing personal; never add IPs, usernames or credentials |
 
-Symptoms of putting values in the wrong place: every request returns `403 Forbidden` (the allowlist reads as empty) and feeds return `502` (no Reddit credentials). Move the values to the top **Runtime variables and secrets** section; if they are already there but ignored, re-save them and redeploy.
+Symptoms of putting values in the wrong place: every request returns `403 Forbidden` (the allowlist reads as empty) and feeds return `503` with `X-Feed-Error: auth_failed` (no Reddit credentials). Move the values to the top **Runtime variables and secrets** section; if they are already there but ignored, re-save them and redeploy.
 
 Runtime values, all type **Secret** (see step 5 for what each one is):
 
@@ -209,6 +209,45 @@ Both pages need the same access as feeds (allowed IP, or `key=` if you enabled `
 
 Browsers get the page; scripts get JSON. Use `?format=json`, `?format=html` or `?format=text` to force one. `?format=text` is a light database ping that returns `ok` (or `503`), suited to uptime monitors; the full page counts every cached feed, so avoid polling it every few seconds. The page is self-contained (no external requests) and follows your light or dark setting.
 
+## When a feed cannot be fetched (and why)
+
+Instead of a vague error, the Worker reports **why** Reddit would not give the feed, with a status code that fits, a plain-English explanation, and headers for tools:
+
+```
+HTTP/2 404
+X-Feed-Error: banned
+X-Feed-Error-Upstream: 404
+Retry-After: 43200
+
+404 Not Found: This subreddit has been banned by Reddit.
+
+Reddit reported: HTTP 404 (reason: banned)
+Reason code: banned
+Next check in about 12 hours.
+```
+
+| `X-Feed-Error` | Answer | Meaning | Asked again after |
+|---|---|---|---|
+| `banned` | 404 | Reddit says the subreddit is banned | 12 h |
+| `suspended` | 404 | A user's profile says the account is suspended | 12 h |
+| `not_found` | 404 | Does not exist, was deleted or removed. For a **user**, Reddit does not say whether the account was deleted or suspended, and the message says so. | 12 h |
+| `private` | 403 | Private subreddit | 6 h |
+| `quarantined` | 403 | Quarantined (Reddit serves it only to logged-in users who opted in) | 6 h |
+| `forbidden` | 403 | Reddit refused for another reason (its `reason` is shown) | 1 h |
+| `legal_block` | 451 | Blocked for legal reasons | 12 h |
+| `rate_limited` | 503 | Reddit is limiting this service; honours `Retry-After` | 5 min, growing |
+| `reddit_down` | 503 | Reddit returned a server error or timed out | 5 min, growing |
+| `auth_failed` | 503 | The Worker could not sign in to Reddit: check the credentials are in **Runtime** variables and secrets | 5 min, growing |
+| `budget` | 503 | Your own call limit (`REDDIT_MAX_CALLS_PER_MINUTE/DAY`) was reached | 1 min |
+| `redirected` / `unexpected` | 502 | Reddit answered in a way the Worker did not expect | 5 min, growing |
+
+A 403 here comes from **Reddit's** verdict on the feed, not from this service refusing *you*; the `X-Feed-Error` header and the "Reddit reported" line tell the two apart. How precisely this can be reported depends on what Reddit sends: for subreddits it normally includes a `reason`; for missing users it often does not.
+
+- **If cached content exists**, readers keep getting it with a normal `200`, plus `X-Feed-Upstream-Error: <code>` so you can see the feed is stale because Reddit is refusing it.
+- The **status page** lists the reason for each failing feed in words and a "Why feeds are failing" count by reason; `/health` JSON has the same under `failures` and `recent[].failure`.
+- Suspended users cost one extra Reddit call (the profile lookup), made once per backoff period and counted against your call budget.
+- In **snapshot mode** the fetcher reports Reddit's answer to `/ingest`; the same reasons and waits apply, and `/sources` includes `next_attempt_at` so the fetcher skips feeds that are still waiting.
+
 ## Headers reflected from Reddit
 
 Responses carry what Reddit told us, clearly labelled, plus our own validators:
@@ -290,7 +329,7 @@ The feed's `atom:link rel="self"` echoes the exact URL you requested (so feed va
 - Freshness window: 60 minutes by default, per-feed override via `?refresh=` (never below the floor).
 - Retention: cached feeds older than 24 hours are not served as cache; a scheduled cleanup blanks old bodies and drops feeds nobody has requested for 24 hours.
 - Each feed is tracked in D1 (`last_requested_at`, last refresh, failures). Registration costs at most one write per feed per 10 minutes.
-- **Failure backoff:** a failed refresh sets `next_attempt_at` (5 min, doubling to a 6 h cap, and honouring Reddit's `Retry-After`). A broken, private or banned subreddit therefore cannot be retried on every poll.
+- **Failure backoff:** a failed refresh sets `next_attempt_at`. Temporary problems (Reddit server errors, rate limits) retry after 5 minutes, doubling to a 6 hour cap, and honouring Reddit's `Retry-After`. Feeds Reddit says are gone or off limits wait much longer: 12 hours for banned / not found / suspended, 6 hours for private or quarantined (see "When a feed cannot be fetched"). A dead feed is therefore not re-asked on every poll.
 - A refresh only starts if the lock is free, the feed is out of backoff, **and** it is still stale at claim time, so concurrent readers cannot cause duplicate calls.
 - A D1 request ledger caps Reddit calls per minute and per rolling 24 hours across all feeds. Hundreds of feeds polled at once will warm up gradually over a few polling cycles rather than bursting.
 - Responses that are not a Reddit listing (error JSON, HTML) are rejected and never replace a good cached feed. Stale cache is served while refreshing and during upstream failures, within the retention window.
@@ -310,7 +349,7 @@ WORKER_URL=https://rss.example.com INGEST_TOKEN=... USER_AGENT="yourapp/1.0 (you
 - Reddit listing JSON is rendered with the same parser as API mode. Any other body (HTML, an error page, a different site) becomes a "page changed" item containing the status, headers and a text excerpt; the last `SNAPSHOT_KEEP` distinct captures form the feed.
 - Failed or blocked fetches are recorded but never replace the last good feed. Captures are retained 30 days, so feeds keep serving after the source stops answering.
 
-Caveats: this script is untested against live Reddit (it was tested against a mock). Reddit may block or require authentication for unauthenticated JSON, and Reddit's terms restrict scraping, so keep volume low and treat it as best effort. Check what still responds from your own IP before relying on it.
+**Important caveat: unauthenticated Reddit JSON may no longer work at all.** The fetcher is written for plain `www.reddit.com/....json` requests from a home IP, and it has only ever been tested against a mock. Reports from 2026 say Reddit began answering unauthenticated `.json` requests with `403` (announced 28 May 2026, with further tightening in October), while the official OAuth API kept working. If that is what you see, the fetcher will pause itself on every run (a 403 without a Reddit `reason` is treated as a block) and Part 2 as designed cannot work without authentication. Check what your own IP gets before relying on it, and keep volume low either way, since Reddit's terms restrict scraping.
 
 ## Security controls and OWASP Top 10:2025 mapping
 

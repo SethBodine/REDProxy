@@ -1,4 +1,5 @@
 import { xml as esc } from './feed.js';
+import { describeFailure } from './errors.js';
 
 const CSS = `
 :root{--bg:#f6f7f9;--card:#fff;--ink:#16191d;--mute:#5d6672;--line:#e3e6ea;--acc:#ff4500;--ok:#1a7f37;--warn:#9a6700;--bad:#cf222e;--code:#f1f3f5}
@@ -106,7 +107,11 @@ export function healthPage(h, nonce) {
   const missing = (h.schema?.missing || []).map((m) => `<li><code>${esc(m.table)}</code>: ${m.columns.map((x) => `<code>${esc(x)}</code>`).join(', ')}</li>`).join('');
   const recent = (h.recent || []).map((r) => {
     const backing = Number(r.nextAttemptAt) > now;
-    const state = r.failCount > 0 ? `<span class="bad">failing (${r.failCount})${backing ? `, retry in ${Math.ceil((r.nextAttemptAt - now) / 60)}m` : ''}${r.lastError ? `<br><small>${esc(String(r.lastError).slice(0, 120))}</small>` : ''}</span>` : (r.bytes ? '<span class="ok">ok</span>' : '<span class="mute">empty</span>');
+    const why = r.failure ? describeFailure(r.failure, r.kind) : null;
+    const retry = backing ? `, next check in ${Math.ceil((r.nextAttemptAt - now) / 60)}m` : '';
+    const state = r.failCount > 0
+      ? `<span class="bad">${why ? `${esc(r.failure.code)} (HTTP ${r.failure.status || '-'})${retry}<br><small>${esc(why.message)}</small>` : `failing (${r.failCount})${retry}${r.lastError ? `<br><small>${esc(String(r.lastError).slice(0, 120))}</small>` : ''}`}</span>`
+      : (r.bytes ? '<span class="ok">ok</span>' : '<span class="mute">empty</span>');
     return `<tr><td>${esc(r.label || r.webUrl || '?')}<br><small class="mute">${esc(r.webUrl || '')}</small></td><td class="n">${num(r.items)}</td><td class="n">${fmtBytes(r.bytes)}</td><td>${fmtAgo(r.updatedAt, now)}</td><td>${fmtAgo(r.lastRequestedAt, now)}</td><td>${state}</td></tr>`;
   }).join('') || '<tr><td colspan="6" class="mute">No feeds requested yet.</td></tr>';
   const kv = (rows) => `<table><tbody>${rows.map(([a, v]) => `<tr><th>${a}</th><td>${v}</td></tr>`).join('')}</tbody></table>`;
@@ -118,6 +123,7 @@ ${issues.length ? `<section class="card"><h2>Needs attention</h2><ul>${issues.ma
 ${stat(num(c.feeds), 'feeds registered')}${stat(num(c.withContent), 'with cached content')}${stat(num(c.items), 'items cached')}${stat(fmtBytes(c.bytes), 'cache size')}
 ${stat(`${num(b.lastMinute)} / ${num(b.perMinuteLimit)}`, 'Reddit calls, last minute')}${stat(`${num(b.last24h)} / ${num(b.perDayLimit)}`, 'Reddit calls, last 24 h')}
 </div>
+${(h.failures || []).length ? `<section class="card"><h2>Why feeds are failing</h2><ul>${h.failures.map((f) => `<li><b>${esc(f.code)}</b> &times; ${num(f.feeds)} <span class="mute">&mdash; ${esc(describeFailure({ code: f.code }).message)}</span></li>`).join('')}</ul></section>` : ''}
 <section class="card"><h2>Cache</h2>${kv([
     ['Up to date', `${num((c.withContent || 0) - (c.stale || 0))} of ${num(c.withContent)}`],
     ['Older than refresh window', `${num(c.stale)} <span class="mute">(refreshed the next time they are requested)</span>`],

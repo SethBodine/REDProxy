@@ -81,10 +81,13 @@ test('access: IP allowlist, optional token, weak token rejected', async () => {
 test('failed refresh enters backoff and stops calling Reddit', async () => {
   const t = setup({ reddit: () => new Response('nope', { status: 500 }) });
   const s = '/feed?s=' + encodeURIComponent('https://reddit.com/r/broken');
-  assert.equal((await t.get(s)).status, 502);
+  const first = await t.get(s);
+  assert.equal(first.status, 503, 'a Reddit server error is temporary: 503, not a permanent-looking 404');
+  assert.equal(first.headers.get('x-feed-error'), 'reddit_down');
   assert.equal(t.listingCalls().length, 1);
   const r = await t.get(s);
-  assert.equal(r.status, 502);
+  assert.equal(r.status, 503);
+  assert.equal(r.headers.get('x-feed-error'), 'reddit_down');
   assert.ok(Number(r.headers.get('retry-after')) > 0);
   assert.equal(t.listingCalls().length, 1, 'must not hit Reddit again while backing off');
   const row = t.db.raw.prepare('SELECT fail_count, next_attempt_at FROM feed_cache').get();
@@ -233,7 +236,8 @@ const ADMIN = 'a'.repeat(32);
 test('credentials come only from env: without them the Worker never calls Reddit and leaks nothing', async () => {
   const t = setup({ env: { REDDIT_CLIENT_ID: undefined, REDDIT_CLIENT_SECRET: undefined } });
   const r = await t.get('/feed?s=' + encodeURIComponent('https://reddit.com/r/x'));
-  assert.equal(r.status, 502);
+  assert.equal(r.status, 503);
+  assert.equal(r.headers.get('x-feed-error'), 'auth_failed');
   assert.equal(t.calls.length, 0, 'no outbound request without configured secrets');
   assert.doesNotMatch(await r.text(), /secret|client/i);
 });

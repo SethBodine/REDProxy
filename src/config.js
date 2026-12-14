@@ -47,8 +47,8 @@ export function refreshWindow(cfg, requestedMinutes) {
   return Math.max(cfg.floor, Math.min(cfg.maxAge, secs));
 }
 
-/** Exponential backoff after failures: 5m, 10m, 20m ... capped at 6h; honours Retry-After. */
-export function backoffSeconds(failCount, retryAfter = 0) {
+/** Exponential backoff after failures: 5m, 10m, 20m ... capped at 6h; honours Retry-After; never below `floor` (e.g. 12h for a banned subreddit). */
+export function backoffSeconds(failCount, retryAfter = 0, floor = 0) {
   const exp = Math.min(6 * 3600, 300 * 2 ** Math.max(0, failCount - 1));
-  return Math.max(exp, Math.min(24 * 3600, Number(retryAfter) || 0));
+  return Math.max(exp, Number(floor) || 0, Math.min(24 * 3600, Number(retryAfter) || 0));
 }
