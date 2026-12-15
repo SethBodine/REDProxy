@@ -228,8 +228,9 @@ Next check in about 12 hours.
 
 | `X-Feed-Error` | Answer | Meaning | Asked again after |
 |---|---|---|---|
-| `banned` | 404 | Reddit says the subreddit is banned | 12 h |
-| `suspended` | 404 | A user's profile says the account is suspended | 12 h |
+| `banned` | 404 | Reddit says the subreddit or account is banned | 12 h |
+| `deleted` | 404 | Reddit says the user deleted their account | 12 h |
+| `suspended` | 404 | Reddit says the account is suspended | 12 h |
 | `not_found` | 404 | Does not exist, was deleted or removed. For a **user**, Reddit does not say whether the account was deleted or suspended, and the message says so. | 12 h |
 | `private` | 403 | Private subreddit | 6 h |
 | `quarantined` | 403 | Quarantined (Reddit serves it only to logged-in users who opted in) | 6 h |
@@ -241,12 +242,20 @@ Next check in about 12 hours.
 | `budget` | 503 | Your own call limit (`REDDIT_MAX_CALLS_PER_MINUTE/DAY`) was reached | 1 min |
 | `redirected` / `unexpected` | 502 | Reddit answered in a way the Worker did not expect | 5 min, growing |
 
-A 403 here comes from **Reddit's** verdict on the feed, not from this service refusing *you*; the `X-Feed-Error` header and the "Reddit reported" line tell the two apart. How precisely this can be reported depends on what Reddit sends: for subreddits it normally includes a `reason`; for missing users it often does not.
+**Reddit's wording is trusted over its status code**, because the same event comes back under different codes: reported examples are a banned account as `403` or `404` ("This account has been banned"), a banned subreddit as `502` ("r/x is banned"), and `404` for "This user has deleted their account." The Worker reads Reddit's `reason` and `message`, and only falls back to the status code when Reddit says nothing specific. It answers with one consistent code of its own and keeps Reddit's original in `X-Feed-Error-Upstream` and the "Reddit reported" line. Only short plain-text or JSON error bodies are searched for those words; an HTML error page that happens to contain "banned" is not, and a genuine `502` stays a temporary `reddit_down`. A `403` from this service can still mean *you* were refused at the allowlist; `X-Feed-Error` tells the two apart. If a response does not say why (for example a bare `404` for a missing user), the message says it cannot tell.
 
 - **If cached content exists**, readers keep getting it with a normal `200`, plus `X-Feed-Upstream-Error: <code>` so you can see the feed is stale because Reddit is refusing it.
 - The **status page** lists the reason for each failing feed in words and a "Why feeds are failing" count by reason; `/health` JSON has the same under `failures` and `recent[].failure`.
 - Suspended users cost one extra Reddit call (the profile lookup), made once per backoff period and counted against your call budget.
 - In **snapshot mode** the fetcher reports Reddit's answer to `/ingest`; the same reasons and waits apply, and `/sources` includes `next_attempt_at` so the fetcher skips feeds that are still waiting.
+
+**Checking what Reddit really says.** To see Reddit's actual answers for particular subreddits or users (useful if a reason is classified differently than you expect), run:
+
+```
+REDDIT_CLIENT_ID=... REDDIT_CLIENT_SECRET=... scripts/probe-reddit.sh r/SomeSub u/someuser
+```
+
+For each name it prints the HTTP status, content type, any redirect and the first part of the body, for both the listing and the profile/about request. Your credentials are read from the environment (not typed on the command line) and the token is never printed, so the output is safe to share after a quick look. If a response is classified wrongly, the output of this script is exactly what is needed to fix it.
 
 ## Headers reflected from Reddit
 

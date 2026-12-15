@@ -210,3 +210,70 @@ test('errors.js: round trip, decoding is strict, classification covers the Reddi
   assert.equal(describeFailure({ code: 'not_found' }, 'thread').message, 'This thread was not found. It may have been deleted or removed, or never existed.');
   assert.equal(describeFailure({ code: 'who_knows' }).http, 502);
 });
+
+// ---- the cases reported from real Reddit: same event, different status codes, explanation in words ----
+const REPORTED = [
+  { name: '403 "This account has been banned"', status: 403, body: { message: 'This account has been banned', error: 403 }, path: 'u/bad', code: 'banned', says: /This user account has been banned by Reddit\./ },
+  { name: '502 "r/x is banned"', status: 502, body: { message: 'r/gone is banned', error: 502 }, path: 'r/gone', code: 'banned', says: /This subreddit has been banned by Reddit\./ },
+  { name: '404 "This user has deleted their account."', status: 404, body: { message: 'This user has deleted their account.', error: 404 }, path: 'u/old', code: 'deleted', says: /This user has deleted their account\./ },
+  { name: '404 "This account has been banned"', status: 404, body: { message: 'This account has been banned', error: 404 }, path: 'u/bad2', code: 'banned', says: /This user account has been banned by Reddit\./ }
+];
+for (const c of REPORTED) {
+  test(`reported from Reddit: ${c.name} -> ${c.code}, consistent answer and a long wait`, async () => {
+    const t = setup({ reddit: () => json(c.status, c.body), creds: `rep-${c.path}` });
+    const r = await t.get(feed(`https://reddit.com/${c.path}`));
+    assert.equal(r.status, 404, 'we answer with one consistent code however Reddit varied it');
+    assert.equal(r.headers.get('x-feed-error'), c.code);
+    assert.equal(r.headers.get('x-feed-error-upstream'), String(c.status), "Reddit's own code stays visible");
+    assert.ok(Number(r.headers.get('retry-after')) > 11 * 3600, 'gone for good: not re-asked in minutes');
+    const body = await r.text();
+    assert.match(body, c.says);
+    assert.match(body, new RegExp(`Reddit reported: HTTP ${c.status}`));
+    assert.equal(t.listing().length, 1);
+    await t.get(feed(`https://reddit.com/${c.path}`));
+    assert.equal(t.listing().length, 1, 'no second request to Reddit while waiting');
+  });
+}
+
+test('the same words are understood whether Reddit sends JSON or plain text, and a user probe is skipped when Reddit already said why', async () => {
+  const t = setup({ reddit: () => new Response('This account has been banned', { status: 403 }), creds: 'plain-text-creds' });
+  const r = await t.get(feed('https://reddit.com/u/bad'));
+  assert.equal(r.headers.get('x-feed-error'), 'banned');
+  assert.equal(t.calls.filter((u) => u.pathname.endsWith('/about.json')).length, 0, 'no extra profile lookup needed');
+});
+
+test('a genuine Reddit outage is NOT mistaken for a ban: HTML or generic 502/503 stays temporary', async () => {
+  for (const make of [
+    () => new Response('<html><body><h1>502 Bad Gateway</h1><p>Our private network banned the request</p></body></html>', { status: 502 }),
+    () => json(502, { message: 'Bad Gateway', error: 502 }),
+    () => json(503, { message: 'Service Unavailable' })
+  ]) {
+    const t = setup({ reddit: make, creds: `outage-${Math.random()}` });
+    const r = await t.get(feed('https://reddit.com/r/x'));
+    assert.equal(r.status, 503);
+    assert.equal(r.headers.get('x-feed-error'), 'reddit_down');
+    assert.ok(Number(r.headers.get('retry-after')) <= 600, 'retried soon');
+  }
+});
+
+test("Reddit's wording is sanitised: control characters, separators and markup never reach the response or the database", async () => {
+  const t = setup({ reddit: () => json(404, { message: 'r/x is banned\r\nX-Injected: yes|<script>alert(1)</script>' }), creds: 'sanitise-creds' });
+  const r = await t.get(feed('https://reddit.com/r/x'));
+  assert.equal(r.headers.get('x-injected'), null);
+  const body = await r.text();
+  assert.equal(body.split('\n').filter((l) => /^Reddit reported/.test(l)).length, 1);
+  assert.equal(r.headers.get('x-feed-error'), 'banned');
+  const stored = row(t).last_error;
+  assert.equal(stored.split('|').length, 3, 'exactly code|status|detail');
+  assert.doesNotMatch(stored, /[\r\n]/);
+});
+
+test('status page shows the deleted and banned wording and counts them', async () => {
+  const t = setup({ reddit: (u) => (u.pathname.includes('/user/old/') ? json(404, { message: 'This user has deleted their account.' }) : u.pathname.includes('/user/bad/') ? json(403, { message: 'This account has been banned' }) : ok()), creds: 'page-creds' });
+  for (const n of ['u/old', 'u/bad', 'r/fine']) await t.get(feed(`https://reddit.com/${n}`));
+  const h = await (await t.get('/health')).json();
+  assert.deepEqual(Object.fromEntries(h.failures.map((f) => [f.code, f.feeds])), { deleted: 1, banned: 1 });
+  const html = await (await t.get('/health?format=html')).text();
+  assert.match(html, /This user has deleted their account\./);
+  assert.match(html, /This user account has been banned by Reddit\./);
+});

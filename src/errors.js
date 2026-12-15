@@ -8,6 +8,7 @@ const HOUR = 3600;
 // code -> { http: status we answer with, floor: minimum seconds before we ask Reddit again }
 export const FAILURES = {
   banned:       { http: 404, floor: 12 * HOUR },
+  deleted:      { http: 404, floor: 12 * HOUR },
   suspended:    { http: 404, floor: 12 * HOUR },
   not_found:    { http: 404, floor: 12 * HOUR },
   private:      { http: 403, floor: 6 * HOUR },
@@ -37,26 +38,43 @@ export function feedKind(path) {
 
 const failure = (code, status = 0, detail = '') => ({ code, status, detail: clean(detail, 120) });
 
-/** Turn a non-2xx Reddit answer into a failure. `body` is the (possibly JSON) response text. */
+const GENERIC_MESSAGE = /^(not found|forbidden|bad gateway|service unavailable|gateway timeout|internal server error|too many requests|unauthorized)\.?$/i;
+
+/** What Reddit said, from a JSON error body ({reason, message}) or a short plain-text one. Long/HTML bodies are not searched for words. */
+function parseBody(body) {
+  const text = String(body ?? '').slice(0, 4096);
+  try {
+    const j = JSON.parse(text);
+    return { reason: reasonOf(j?.reason), message: clean([j?.message, j?.error_description, typeof j?.error === 'string' ? j.error : ''].filter(Boolean).join(' '), 100) };
+  } catch {
+    return { reason: '', message: text.length <= 200 && !/[<>]/.test(text) ? clean(text, 100) : '' };
+  }
+}
+
+/**
+ * Turn a non-2xx Reddit answer into a failure.
+ * Reddit's own wording wins over its status code: the same event comes back as 403, 404 or even 502 depending on the
+ * endpoint ("This account has been banned", "r/x is banned", "This user has deleted their account.").
+ */
 export function classifyUpstream({ status, body = '', location = '' }, kind) {
-  let reason = '';
-  try { reason = reasonOf(JSON.parse(String(body).slice(0, 4096))?.reason); } catch { /* not JSON: fine */ }
-  const detail = reason ? `reason: ${reason}` : '';
+  const { reason, message } = parseBody(body);
+  const said = `${reason} ${message}`.toLowerCase();
+  const detail = [reason && `reason: ${reason}`, message && !GENERIC_MESSAGE.test(message) && `message: ${message}`].filter(Boolean).join(', ');
+  if (/quarantin/.test(said)) return failure('quarantined', status, detail);
+  if (/\bdeleted\b/.test(said) && /\b(account|user)\b/.test(said)) return failure('deleted', status, detail);
+  if (/suspend/.test(said)) return failure('suspended', status, detail);
+  if (/\bbanned\b/.test(said)) return failure('banned', status, detail);
+  if (/\bprivate\b/.test(said)) return failure('private', status, detail);
   if (status >= 300 && status < 400) {
     // Reddit sends a request for a subreddit that does not exist to its subreddit search page
     return /\/subreddits\/search/i.test(location) && kind === 'subreddit' ? failure('not_found', status, 'Reddit redirected to a subreddit search') : failure('redirected', status);
   }
-  if (status === 404) return reason === 'banned' ? failure('banned', status, detail) : failure('not_found', status, detail);
-  if (status === 403) {
-    if (reason === 'private') return failure('private', status, detail);
-    if (reason === 'quarantined') return failure('quarantined', status, detail);
-    if (reason === 'banned') return failure('banned', status, detail);
-    return failure('forbidden', status, detail);
-  }
+  if (status === 404) return failure('not_found', status, detail);
+  if (status === 403) return failure('forbidden', status, detail);
   if (status === 401) return failure('auth_failed', status);
   if (status === 429) return failure('rate_limited', status);
   if (status === 451) return failure('legal_block', status);
-  if (status >= 500) return failure('reddit_down', status);
+  if (status >= 500) return failure('reddit_down', status, detail);
   return failure('unexpected', status, detail);
 }
 
@@ -82,7 +100,8 @@ const NOUN = { subreddit: 'subreddit', user: 'user', thread: 'thread', search: '
 export function describeFailure(f, kind = 'feed') {
   const n = NOUN[kind] || 'feed';
   const m = {
-    banned: `This ${n} has been banned by Reddit.`,
+    banned: kind === 'user' ? 'This user account has been banned by Reddit.' : `This ${n} has been banned by Reddit.`,
+    deleted: kind === 'user' ? 'This user has deleted their account.' : `This ${n} was deleted.`,
     suspended: 'This user account has been suspended by Reddit.',
     not_found: kind === 'user'
       ? 'This user was not found. The account may be deleted or suspended, or never existed; Reddit does not say which.'
